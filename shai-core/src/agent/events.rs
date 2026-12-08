@@ -1,3 +1,40 @@
+//! # Урок 14. События, callback и асинхронные traits
+//!
+//! Запрос — команда выполнить действие; событие — сообщение о том,
+//! что произошло. InternalAgentEvent обслуживает машину состояний,
+//! AgentEvent предназначен внешним наблюдателям (интерфейсу, логгеру).
+//! Эти enum не взаимозаменяемы: у публичного события окончания инструмента
+//! есть, например, размеры результата до и после сжатия.
+//!
+//! DateTime<Utc> хранит момент времени, TimeDelta — длительность.
+//! usize — целое без знака размером с машинное слово; u32 — 32-битное
+//! целое без знака. Vec<String> хранит принадлежащие ему строки.
+//! request_id связывает запрос к пользователю с соответствующим ответом.
+//! Индекс Choice(usize) сам по себе не проверяет границы списка вариантов.
+//!
+//! Serde: Serialize и Deserialize позволяют преобразовывать типы в данные
+//! и обратно через выбранный формат, например JSON. PartialEq позволяет
+//! сравнивать значения оператором ==. Derive — генерация реализации trait,
+//! а не наследование класса. Option<ToolResult> позволяет отсутствовать
+//! предварительному просмотру операции без специальной строки-заглушки.
+//!
+//! **Обработчики.** Trait задаёт контракт. Send разрешает передачу значения
+//! между потоками, Sync — безопасное совместное использование ссылок.
+//! Arc — атомарный счётчик сильных ссылок; он не защищает изменяемые
+//! внутренние данные сам по себе. dyn Fn — объект с динамической диспетчеризацией.
+//! BoxFuture стирает конкретный тип Future и хранит его через Pin<Box<...>>.
+//! 'static в ограничении типа означает отсутствие заимствований с более
+//! коротким сроком жизни, а не обязательное существование объекта до конца
+//! процесса. async_trait преобразует асинхронный контракт в форму,
+//! пригодную для соответствующих trait-объектов.
+//!
+//! ClosureHandler<F> адаптирует замыкание к AgentEventHandler. Функция
+//! closure_handler принимает произвольный Future подходящего типа и
+//! упаковывает его через Box::pin. move передаёт захваченные значения
+//! замыканию. В конце файла Debug реализован вручную: лог может содержать
+//! текст сообщения, параметры инструмента и результат, поэтому его нельзя
+//! автоматически считать безопасным для публикации.
+
 use super::brain::ThinkerDecision;
 use super::AgentError;
 use crate::agent::PublicAgentState;
@@ -13,6 +50,7 @@ use std::sync::Arc;
 /// Internal events for agent state machine communication
 /// These events are used internally between agent components and state handlers
 #[derive(Debug, Clone)]
+// События для внутренней координации, не команды внешнего клиента.
 pub enum InternalAgentEvent {
     /// Agent initialization completed
     AgentInitialized,
@@ -52,6 +90,7 @@ pub enum InternalAgentEvent {
 /// Public events emitted to external controllers/UI
 /// These events are what external consumers receive and can respond to
 #[derive(Clone)]
+// События для подписчиков; отличаются от InternalAgentEvent по данным.
 pub enum AgentEvent {
     /// Agent status has changed
     StatusChanged {
@@ -108,6 +147,7 @@ pub enum AgentEvent {
 
 /// Types of user input that an agent can request
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// Три формы ввода: свободный текст, вариант из списка, подтверждение.
 pub enum UserRequest {
     /// Free text input
     Text { prompt: String },
@@ -122,6 +162,7 @@ pub enum UserRequest {
 
 /// User's response to an input request
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Cancel и NoUser имеют отдельный смысл, не равный Confirmation(false).
 pub enum UserResponse {
     /// Text input response
     Text(String),
@@ -137,6 +178,7 @@ pub enum UserResponse {
 
 /// Request for permission to perform an action
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// Запрос на уровне приложения: описание, вызов и необязательный preview.
 pub struct PermissionRequest {
     /// Name of the tool requesting permission
     pub tool_name: String,
@@ -150,6 +192,7 @@ pub struct PermissionRequest {
 
 /// Response to a permission request
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// Allow и AllowAlways различают разовое и постоянное разрешение.
 pub enum PermissionResponse {
     /// Allow this specific operation
     Allow,
@@ -164,14 +207,17 @@ pub enum PermissionResponse {
 }
 
 /// Type alias for event handlers (for backwards compatibility)
+// Псевдоним типа не создаёт новый номинальный тип.
 pub type DynEventHandler = Arc<dyn Fn(AgentEvent) -> BoxFuture<'static, ()> + Send + Sync>;
 
 #[async_trait]
+// Supertraits задают обязательные свойства всех реализаций.
 pub trait AgentEventHandler: Send + Sync {
     async fn handle_event(&self, event: AgentEvent);
 }
 
 // Generic adapter to allow closures to implement AgentEventHandler
+// F — параметр типа; where ограничивает допустимые замыкания.
 pub struct ClosureHandler<F>
 where
     F: Fn(AgentEvent) -> BoxFuture<'static, ()> + Send + Sync + 'static,
@@ -184,6 +230,7 @@ where
     F: Fn(AgentEvent) -> BoxFuture<'static, ()> + Send + Sync + 'static,
 {
     pub fn new(handler: F) -> Self {
+        // Сокращение записи Self { handler: handler }.
         Self { handler }
     }
 }
@@ -194,11 +241,13 @@ where
     F: Fn(AgentEvent) -> BoxFuture<'static, ()> + Send + Sync + 'static,
 {
     async fn handle_event(&self, event: AgentEvent) {
+        // Скобки позволяют вызвать хранящееся в поле замыкание.
         (self.handler)(event).await;
     }
 }
 
 // Helper function to convert Fn(...) -> impl Future into BoxFuture
+// Два параметра типа: само замыкание и возвращаемый им Future.
 pub fn closure_handler<F, Fut>(
     handler: F,
 ) -> ClosureHandler<impl Fn(AgentEvent) -> BoxFuture<'static, ()> + Send + Sync + 'static>
@@ -206,9 +255,11 @@ where
     F: Fn(AgentEvent) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
+    // Pin не запрещает перемещать сам Box, а фиксирует адрес его содержимого.
     ClosureHandler::new(move |event: AgentEvent| Box::pin(handler(event)))
 }
 
+// Ручной Debug определяет, какие поля попадут в диагностическое представление.
 impl std::fmt::Debug for AgentEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

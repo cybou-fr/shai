@@ -1,3 +1,36 @@
+//! # Урок 15. Brain: контракт принятия решений
+//!
+//! Brain — не конкретная языковая модель и не реализация HTTP-клиента.
+//! Это trait, описывающий операцию принятия очередного решения агента.
+//! Реализации можно искать в runners/. Отделение контракта от реализации
+//! позволяет подменять стратегию, в том числе в тестах.
+//!
+//! ThinkerContext передаёт историю, доступные инструменты, способ вызова
+//! инструментов, настройки сжатия контекста, temperature, режим планирования
+//! и активные промпты. max_trace_chars — лимит символов по названию поля,
+//! не число токенов LLM. f32 — 32-битное число с плавающей точкой;
+//! bool — true/false. Arc<RwLock<HashMap<...>>> объединяет общее владение,
+//! асинхронную блокировку читателей/писателя и словарь метаданных по строковому
+//! ключу. Поэтому контекст не целиком независимая неизменяемая копия.
+//!
+//! ToolBudgetRef, несмотря на Ref в имени, не ссылка Rust: это struct
+//! со значениями счётчиков и Option<usize>. Copy разрешает неявное
+//! копирование при присваивании. Clone предоставляет явный clone().
+//! Бюджет является снимком; фактическое изменение счётчика здесь не происходит.
+//!
+//! ThinkerDecision содержит сообщение, управление потоком и необязательный
+//! кортеж трёх счётчиков токенов. Кортеж использует позиционные поля,
+//! поэтому порядок важен: входные, выходные, кэшированные. new по умолчанию
+//! выбирает паузу. Именованные конструкторы позволяют выражать намерение.
+//! Если есть tool calls, управление потоком интерпретируется агентом отдельно
+//! (см. actions/brain.rs). unwrap(self) здесь — собственный метод,
+//! извлекающий сообщение; это не Option::unwrap и он не вызывает panic.
+//!
+//! next_step принимает &mut self, поэтому реализация может хранить и менять
+//! своё состояние. ThinkerContext передаётся по значению. Result позволяет
+//! сообщить об ошибке без паники. async_trait — атрибутный макрос внешнего
+//! crate, а Send + Sync — требования к реализациям Brain.
+
 use async_trait::async_trait;
 use openai_dive::v1::resources::chat::ChatMessage;
 use shai_llm::ToolCallMethod;
@@ -8,6 +41,7 @@ use super::error::AgentError;
 use crate::tools::types::AnyToolBox;
 
 /// ThinkerContext is the agent internal state
+// Контекст передаётся одним объектом вместо длинного списка аргументов.
 pub struct ThinkerContext {
     pub trace: Vec<ChatMessage>,
     pub available_tools: AnyToolBox,
@@ -16,6 +50,7 @@ pub struct ThinkerContext {
     pub temperature: f32,
     pub is_plan_mode: bool,
     pub active_prompts: Vec<String>,
+    // Разделяемый словарь: доступ к данным требует блокировки.
     pub tool_call_metadata:
         Arc<RwLock<std::collections::HashMap<String, crate::agent::agent::ToolCallInfo>>>,
 }
@@ -23,6 +58,7 @@ pub struct ThinkerContext {
 /// Read-only snapshot of tool call budget state, passed to the brain
 /// alongside ThinkerContext so it can make budget-aware decisions.
 #[derive(Clone, Copy)]
+// Суффикс Ref — лишь имя; сам тип не содержит ссылки &T.
 pub struct ToolBudgetRef {
     /// Number of tool calls made in the current turn
     pub count: usize,
@@ -34,6 +70,7 @@ pub struct ToolBudgetRef {
 
 /// ThinkerFlowControl drives the agentic flow
 #[derive(Debug, Clone)]
+// Два варианта без полей выражают намерение продолжить или приостановить.
 pub enum ThinkerFlowControl {
     AgentContinue,
     AgentPause,
@@ -43,6 +80,7 @@ pub enum ThinkerFlowControl {
 /// If tool_call are present in the chat message, the flow attribute is ignored
 /// If no tool_call is present in the chat message, flow will pilot wether the agent pause or continue
 #[derive(Debug, Clone)]
+// Решение объединяет сообщение и управляющие метаданные.
 pub struct ThinkerDecision {
     pub message: ChatMessage,
     pub flow: ThinkerFlowControl,
@@ -50,6 +88,7 @@ pub struct ThinkerDecision {
 }
 
 impl ThinkerDecision {
+    // Self — сокращение имени типа, для которого написан impl.
     pub fn new(message: ChatMessage) -> Self {
         ThinkerDecision {
             message,
@@ -74,6 +113,7 @@ impl ThinkerDecision {
         }
     }
 
+    // Some((...)) — Option, внутри которого лежит кортеж из трёх u32.
     pub fn agent_continue_with_tokens(
         message: ChatMessage,
         input_tokens: u32,
@@ -100,6 +140,7 @@ impl ThinkerDecision {
         }
     }
 
+    // self по значению потребляет весь объект и перемещает его поле.
     pub fn unwrap(self) -> ChatMessage {
         self.message
     }
@@ -107,6 +148,7 @@ impl ThinkerDecision {
 
 /// Core thinking interface - pure decision making
 #[async_trait]
+// Интерфейс не предписывает конкретного провайдера модели.
 pub trait Brain: Send + Sync {
     /// This method is called at every step of the agent to decide next step
     /// note that if the message contains toolcall, it will always continue

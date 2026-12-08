@@ -21,6 +21,18 @@ limitations under the License.
 
 Далее: протокол и события агента, цикл, разрешения, процедурный макрос, клиенты моделей, инструменты, CLI/TUI, HTTP, тесты. Порядок ориентирован на зависимости понятий, не на алфавит.
 
+## Часть II. Связь между компонентами и шаг агента
+
+13. [Протокол управления](../../shai-core/src/agent/protocol.rs): mpsc, oneshot, Result, тайм-ауты.
+14. [События](../../shai-core/src/agent/events.rs): enum, serde, callbacks, Arc, Send/Sync, Future.
+15. [Brain](../../shai-core/src/agent/brain.rs): trait, контекст, бюджет, Copy, владение.
+16. [Ошибки](../../shai-core/src/agent/error.rs): thiserror, Display, From, оператор ?.
+17. [Действия](../../shai-core/src/agent/actions/mod.rs): граница между выбором и исполнением.
+18. [Шаг агента](../../shai-core/src/agent/actions/brain.rs): tokio::spawn, select!, отмена, обработка ответов и бюджет.
+19. [Вывод событий](../../shai-core/src/agent/output/mod.rs): структура модулей вывода.
+
+Учебная цепочка: контроллер отправляет SentCommand через mpsc → агент отвечает через oneshot → Brain принимает решение → внутреннее событие BrainResult возвращает решение в машину состояний → публичные события уведомляют интерфейс. Не путать тайм-аут ожидания ответа с отменой вычисления.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -36,7 +48,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 11. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 18. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -94,21 +106,21 @@ limitations under the License.
 - [ ] [`shai-core/examples/benchmark_runner.rs`](../../shai-core/examples/benchmark_runner.rs)
 - [ ] [`shai-core/examples/measurement_harness.rs`](../../shai-core/examples/measurement_harness.rs)
 - [ ] [`shai-core/examples/oauth_test.rs`](../../shai-core/examples/oauth_test.rs)
-- [ ] [`shai-core/src/agent/actions/brain.rs`](../../shai-core/src/agent/actions/brain.rs)
-- [ ] [`shai-core/src/agent/actions/mod.rs`](../../shai-core/src/agent/actions/mod.rs)
+- [x] [`shai-core/src/agent/actions/brain.rs`](../../shai-core/src/agent/actions/brain.rs)
+- [x] [`shai-core/src/agent/actions/mod.rs`](../../shai-core/src/agent/actions/mod.rs)
 - [ ] [`shai-core/src/agent/actions/tools.rs`](../../shai-core/src/agent/actions/tools.rs)
 - [ ] [`shai-core/src/agent/agent.rs`](../../shai-core/src/agent/agent.rs)
-- [ ] [`shai-core/src/agent/brain.rs`](../../shai-core/src/agent/brain.rs)
+- [x] [`shai-core/src/agent/brain.rs`](../../shai-core/src/agent/brain.rs)
 - [ ] [`shai-core/src/agent/builder.rs`](../../shai-core/src/agent/builder.rs)
 - [ ] [`shai-core/src/agent/claims.rs`](../../shai-core/src/agent/claims.rs)
-- [ ] [`shai-core/src/agent/error.rs`](../../shai-core/src/agent/error.rs)
-- [ ] [`shai-core/src/agent/events.rs`](../../shai-core/src/agent/events.rs)
+- [x] [`shai-core/src/agent/error.rs`](../../shai-core/src/agent/error.rs)
+- [x] [`shai-core/src/agent/events.rs`](../../shai-core/src/agent/events.rs)
 - [x] [`shai-core/src/agent/mod.rs`](../../shai-core/src/agent/mod.rs)
 - [ ] [`shai-core/src/agent/output/log.rs`](../../shai-core/src/agent/output/log.rs)
-- [ ] [`shai-core/src/agent/output/mod.rs`](../../shai-core/src/agent/output/mod.rs)
+- [x] [`shai-core/src/agent/output/mod.rs`](../../shai-core/src/agent/output/mod.rs)
 - [ ] [`shai-core/src/agent/output/pretty.rs`](../../shai-core/src/agent/output/pretty.rs)
 - [ ] [`shai-core/src/agent/output/stdout.rs`](../../shai-core/src/agent/output/stdout.rs)
-- [ ] [`shai-core/src/agent/protocol.rs`](../../shai-core/src/agent/protocol.rs)
+- [x] [`shai-core/src/agent/protocol.rs`](../../shai-core/src/agent/protocol.rs)
 - [x] [`shai-core/src/agent/states/mod.rs`](../../shai-core/src/agent/states/mod.rs)
 - [x] [`shai-core/src/agent/states/pause.rs`](../../shai-core/src/agent/states/pause.rs)
 - [x] [`shai-core/src/agent/states/processing.rs`](../../shai-core/src/agent/states/processing.rs)

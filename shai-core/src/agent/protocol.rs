@@ -1,3 +1,38 @@
+//! # Урок 13. Протокол управления агентом: каналы и запрос–ответ
+//!
+//! Этот модуль отделяет управляющую сторону (например, CLI) от цикла
+//! агента. Контроллер не вызывает внутренние методы AgentCore напрямую:
+//! он отправляет типизированную команду и получает ответ по каналу.
+//!
+//! **Базовые понятия Rust.** enum описывает альтернативы; struct группирует
+//! поля. String владеет текстом; Vec<T> — динамический массив значений T;
+//! Option<T> — Some(T) либо None. Result<T, E> — Ok(T) либо Err(E).
+//! Вариант с фигурными скобками имеет именованные поля, с круглыми —
+//! позиционные. #[derive(Clone)] генерирует явное клонирование, не Copy.
+//!
+//! **Два канала.** mpsc — many producers, single consumer. Здесь
+//! UnboundedSender позволяет нескольким контроллерам отправлять команды
+//! одному получателю без ожидания свободного места в очереди. oneshot —
+//! одноразовый канал: каждой команде соответствует собственный ответ.
+//! Клонирование контроллера клонирует отправитель, а не самого агента.
+//! Отсутствие ограничения очереди означает риск роста памяти под нагрузкой.
+//!
+//! **Семантика запросов.** SendTrace и LoadTrace различаются намерением:
+//! первый запускает дальнейшее рассуждение, второй загружает историю
+//! без запуска. WaitTurn ожидает паузу. Sudo и PlanMode используют
+//! Option<bool> для трёх действий: включить, выключить, узнать состояние.
+//! Реальное исполнение запросов необходимо искать в agent.rs, а правила
+//! разрешений — в claims.rs. Sudo здесь не означает повышение прав ОС.
+//!
+//! **Ошибки.** send возвращает вложенный результат ожидания канала;
+//! timeout ограничивает ожидание ответа, но не отменяет уже поставленную
+//! в очередь команду. Некоторые обёртки проверяют вариант AgentResponse,
+//! другие просто отбрасывают ответ. Успех транспортного Result не равен
+//! успеху команды, если ответ содержит AgentResponse::Error.
+//!
+//! Путь чтения: AgentRequest → SentCommand → AgentController::send →
+//! методы-обёртки → wait_turn → обработчик запросов в agent.rs.
+
 use crate::agent::AgentError;
 use openai_dive::v1::resources::chat::ChatMessage;
 use shai_llm::ToolCallMethod;
@@ -8,6 +43,7 @@ use super::{PermissionResponse, PublicAgentState, UserResponse};
 
 /// Commands that can be sent to a running agent
 #[derive(Debug, Clone)]
+// Алгебраический тип: одна команда — один вариант с собственными данными.
 pub enum AgentRequest {
     /// Stop the Agent
     Terminate,
@@ -55,6 +91,7 @@ pub enum AgentRequest {
 
 /// Commands that can be sent to a running agent
 #[derive(Debug, Clone)]
+// Тип ответа не связан на уровне типов с конкретным вариантом запроса.
 pub enum AgentResponse {
     Ack,
     Method { method: ToolCallMethod },
@@ -69,6 +106,7 @@ pub enum AgentResponse {
 
 /// Commands that can be sent to a running agent
 #[derive(Debug)]
+// Конверт команды: содержимое и уникальный обратный канал ответа.
 pub struct SentCommand {
     pub command: AgentRequest,
     pub backchannel: oneshot::Sender<AgentResponse>,
@@ -76,6 +114,7 @@ pub struct SentCommand {
 
 /// Controller for sending commands to an agent
 #[derive(Clone)]
+// Клонирование отправителя не создаёт ещё один цикл агента.
 pub struct AgentController {
     pub txcmd: mpsc::UnboundedSender<SentCommand>,
 }
@@ -83,16 +122,20 @@ pub struct AgentController {
 impl AgentController {
     /// Send a command to the agent
     pub async fn send(&self, command: AgentRequest) -> Result<AgentResponse, AgentError> {
+        // Деструктуризация кортежа: tx отправляет один ответ, rx ожидает его.
         let (tx, rx) = oneshot::channel();
         self.txcmd
             .send(SentCommand {
                 command,
                 backchannel: tx,
             })
+            // map_err заменяет исходную ошибку; ? досрочно возвращает Err.
             .map_err(|_| AgentError::SessionClosed)?;
 
+        // Внешний Result описывает тайм-аут, внутренний — получение ответа.
         let result = timeout(Duration::from_millis(1000), rx).await;
 
+        // Ok(value) ещё может содержать ошибку закрытого oneshot-канала.
         match result {
             Ok(value) => value.map_err(|_| {
                 AgentError::ExecutionError("Command response channel closed".to_string())
@@ -101,11 +144,13 @@ impl AgentController {
         }
     }
 
+    // Обычный async-метод, не реализация специального trait Drop.
     pub async fn drop(&mut self) -> Result<(), AgentError> {
         self.send(AgentRequest::Droping).await?;
         Ok(())
     }
 
+    // map(|_| Ok(())) отбрасывает любой полученный AgentResponse, даже Error.
     pub async fn terminate(&self) -> Result<(), AgentError> {
         self.send(AgentRequest::Terminate).await.map(|_| Ok(()))?
     }
@@ -121,6 +166,7 @@ impl AgentController {
         self.send(AgentRequest::Regenerate).await.map(|_| Ok(()))?
     }
 
+    // В отличие от terminate, эта обёртка проверяет ожидаемый вариант ответа.
     pub async fn set_method(
         &self,
         method: Option<ToolCallMethod>,
@@ -212,6 +258,7 @@ impl AgentController {
     }
 
     /// Wait until the agent reaches the Paused state
+    // Особый путь: стандартный тайм-аут send в одну секунду здесь не подходит.
     pub async fn wait_turn(&self, timeout_ms: Option<u64>) -> Result<(), AgentError> {
         let (tx, rx) = oneshot::channel();
         self.txcmd
@@ -221,6 +268,7 @@ impl AgentController {
             })
             .map_err(|_| AgentError::SessionClosed)?;
 
+        // if let извлекает миллисекунды; None означает ожидание без этого тайм-аута.
         let response = if let Some(ms) = timeout_ms {
             timeout(Duration::from_millis(ms), rx)
                 .await
@@ -230,6 +278,7 @@ impl AgentController {
         }
         .map_err(|_| AgentError::ExecutionError("Command response channel closed".to_string()))?;
 
+        // Здесь Error из самого протокола явно преобразуется в ошибку Rust.
         match response {
             AgentResponse::Ack => Ok(()),
             AgentResponse::Error { error } => Err(AgentError::ExecutionError(error)),
@@ -240,6 +289,7 @@ impl AgentController {
     }
 
     /// Enable sudo mode - bypasses all permission checks
+    // Some(true) — запрос включения режима; ответ содержит фактический статус.
     pub async fn sudo(&self) -> Result<bool, AgentError> {
         match self.send(AgentRequest::Sudo(Some(true))).await? {
             AgentResponse::SudoStatus { enabled } => Ok(enabled),
@@ -270,6 +320,7 @@ impl AgentController {
     }
 
     /// Enable plan mode - denies all tool execution (read-only)
+    // Контроллер посылает команду, но не реализует ограничение инструментов сам.
     pub async fn plan_mode(&self) -> Result<bool, AgentError> {
         match self.send(AgentRequest::PlanMode(Some(true))).await? {
             AgentResponse::PlanModeStatus { enabled } => Ok(enabled),
@@ -313,6 +364,7 @@ impl AgentController {
     }
 
     /// Get active system prompts
+    // Пустой Vec используется для запроса списка; семантика зависит от агента.
     pub async fn get_active_prompts(&self) -> Result<Vec<String>, AgentError> {
         match self.send(AgentRequest::SetActivePrompts(vec![])).await? {
             AgentResponse::PromptsStatus { prompts } => Ok(prompts),
