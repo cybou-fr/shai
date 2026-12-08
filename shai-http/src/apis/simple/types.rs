@@ -1,7 +1,58 @@
+//! # Урок 176. Simple API: DTO, tagged и untagged enum
+//!
+//! Все структуры выводят Debug, Clone, Serialize и Deserialize.
+//! Это внешние форматы данных, не реализации инструментов.
+//! ToolCall содержит имя tool, args: HashMap<String,String>
+//! и необязательный output. Отсутствие args при чтении
+//! даёт пустую карту через serde(default).
+//! Строковая карта теряет различие между JSON-числом 42,
+//! строкой "42" и текстовым представлением сложного объекта.
+//! ToolCallResult содержит независимые Option-поля для text,
+//! text_stream, image, speech, other, error и extra.
+//! Тип разрешает одновременно несколько полей либо ни одного.
+//! skip_serializing_if исключает None при сериализации,
+//! но не проверяет взаимоисключение или содержимое данных.
+//!
+//! PreviousCall объединяет вызов и результат. В DTO нет
+//! отдельного идентификатора корреляции для каждого tool call.
+//! UserMessage содержит message и optional attached_files:
+//! комментарий описывает base64, но String сама не проверяет
+//! base64, MIME-тип, размер или безопасное имя файла.
+//! AssistantMessage содержит assistant: String.
+//!
+//! Message использует serde(untagged): внешнего тега role
+//! нет, Serde пробует варианты по форме в порядке объявления.
+//! Объект с полями нескольких вариантов может быть принят
+//! первым подходящим вариантом, поскольку deny_unknown_fields
+//! не включён. Это отличается от enum с явным дискриминатором.
+//! allow(clippy::large_enum_variant) отключает предупреждение
+//! о размере вариантов, не меняет их память или сериализацию.
+//!
+//! AgentCapability, OpenAiApi и McpTool — самостоятельные
+//! структуры с переименованием tool_type в JSON type.
+//! Комментарий о фиксированном значении не валидирует String.
+//! AgentTool, напротив, использует #[serde(tag = "type")]
+//! и явные значения capability/openai/mcp для вариантов.
+//! Capability имеет необязательные булевы возможности:
+//! None, Some(false) и Some(true) — разные значения.
+//! URL хранится как строка, не проверяется на доверенность.
+//!
+//! MultiModalQuery содержит model, stream (default false),
+//! optional messages/tools. Однако текущий handler всегда
+//! возвращает SSE и не применяет tools.
+//! MultiModalStreamingResponse повторяет id и model,
+//! optional assistant/call/result. MultiModalResponse содержит
+//! список ResponseMessage, но простой handler не использует
+//! этот полный непотоковый DTO.
+//! Поля изображений и речи описаны в схеме, но в formatter
+//! заполняются None. Сериализация не равна реализации функции.
+//! Исходный контракт сохранён.
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Строковый args не сохраняет все исходные типы JSON.
 pub struct ToolCall {
     pub tool: String,
     #[serde(default)]
@@ -49,6 +100,7 @@ pub struct AssistantMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 #[allow(clippy::large_enum_variant)]
+// Untagged: Serde определяет вариант по форме объекта.
 pub enum Message {
     User(UserMessage),
     Assistant(AssistantMessage),
@@ -91,6 +143,7 @@ pub struct McpTool {
 /// Discriminated union of tool types
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+// В отличие от Message, вариант определяется полем type.
 pub enum AgentTool {
     #[serde(rename = "capability")]
     Capability {

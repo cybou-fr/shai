@@ -1,3 +1,62 @@
+//! # Урок 181. Responses API: создание, наблюдение и отмена
+//!
+//! handle_response получает State и ApiJson<ResponseParameters>.
+//! store.unwrap_or(true) делает сохранение режимом по умолчанию;
+//! session_id берётся из previous_response_id либо генерируется
+//! как resp_<UUID>. Это повторное использование ID сессии,
+//! а не новая цепочка уникальных response ID на каждый ход.
+//! payload.stream.unwrap_or(false) выбирает streaming или
+//! non-stream. Непотоковая ветка сразу возвращает 500 с
+//! сообщением not yet implemented. Поэтому запрос с default
+//! stream=false не создаёт полноценного ответа.
+//!
+//! ## Потоковый POST
+//!
+//! build_message_trace преобразует входные данные, model
+//! копируется для выбора профиля агента и formatter.
+//! При Some(previous_response_id) вызывается get_session,
+//! ошибка превращается в invalid_request (400).
+//! Иначе create_new_session получает is_ephemeral=!store.
+//! При существующей сессии этот флаг не меняет её прежнюю
+//! политику: get_session возвращает объект, а при восстановлении
+//! с диска создаёт persistent-сессию.
+//! Ephemeral может сохраняться через RequestLifecycle,
+//! поэтому store=false не гарантирует отсутствие записи на диск.
+//!
+//! handle_request передаёт trace и возвращает guard запроса.
+//! ResponseFormatter получает исходный payload для построения
+//! метаданных ответа. Это не означает, что temperature,
+//! max_output_tokens и tools применяются к LLM: агент здесь
+//! создаётся по профилю, а параметры идут в formatter.
+//! session_to_sse_stream(..., true) прекращает чтение при
+//! Paused/Completed. Нет отдельного keep-alive в handler.
+//!
+//! ## GET и cancel
+//!
+//! GET извлекает response_id из пути, вызывает get_session
+//! с agent_name="default". Исходный комментарий утверждает
+//! доступ только к памяти, но get_session умеет читать диск
+//! и создать нового агента, поэтому GET не гарантированно
+//! пассивен. watch подписывается на будущие события,
+//! не возвращает готовый сохранённый ResponseObject.
+//! Для formatter создаётся минимальный placeholder payload
+//! с моделью/профилем сессии и stream=true.
+//! event_to_sse_stream не хранит RequestLifecycle,
+//! а stop_on_pause=false фактически не завершает поток при
+//! Paused, несмотря на противоположный комментарий.
+//! GET уже завершившегося или простаивающего агента может
+//! ожидать события без явно заданного дедлайна.
+//!
+//! POST cancel вызывает SessionManager::cancel_session.
+//! Неизвестный ID у менеджера возвращает Ok, поэтому здесь
+//! может быть статус cancelled без существовавшей сессии.
+//! Для активной сессии отмена ждёт guard контроллера.
+//! Успешный ответ JSON не подтверждает отсутствие фоновых
+//! процессов или завершение записи истории.
+//! Ни один handler не проверяет владельца response_id.
+//! Аутентификация и авторизация требуют отдельного слоя.
+//! Исходная логика сохранена, сервер не запускался.
+
 use axum::{
     extract::{Path, State},
     response::{IntoResponse, Response, Sse},
@@ -18,6 +77,7 @@ pub async fn handle_response(
     ApiJson(payload): ApiJson<ResponseParameters>,
 ) -> Result<Response, ErrorResponse> {
     let request_id = Uuid::new_v4();
+    // Флаг влияет на создание новой сессии, но не гарантирует отсутствие записи.
     let store = payload.store.unwrap_or(true);
     let session_id = payload
         .previous_response_id
@@ -52,6 +112,7 @@ async fn handle_response_stream(
     let model = payload.model.clone();
 
     // Get or create session agent based on whether previous_response_id was provided
+    // При продолжении используем прежний ID сессии.
     let agent_session = if payload.previous_response_id.is_some() {
         // previous_response_id provided -> must exist (in memory or disk), error if not
         state
@@ -100,6 +161,7 @@ async fn handle_response_non_stream(
     _session_id: String,
     _is_ephemeral: bool,
 ) -> Result<Response, ErrorResponse> {
+    // Непотоковый режим пока возвращает ошибку, а не ResponseObject.
     Err(ErrorResponse::internal_error(
         "Response API (non-stream) not yet implemented".to_string(),
     ))
@@ -124,6 +186,7 @@ pub async fn handle_get_response(
         .map_err(|e| ErrorResponse::invalid_request(format!("Response not found: {}", e)))?;
 
     // Subscribe to events (non-blocking, read-only)
+    // Подписка на будущие события, не возврат сохранённого ответа.
     let event_rx = agent_session.watch();
 
     // Create a minimal payload for the formatter

@@ -279,6 +279,23 @@ limitations under the License.
 
 Практика: проследить HTTP-запрос от Router до AgentSession, объяснить разницу между Arc и Mutex, OwnedMutexGuard и клонированием контроллера. Нарисовать состояние unfold, проверить фактическую семантику stop_on_pause, сравнить завершение SSE и завершение агента. Разобрать гонки восстановления, ограничения реестра, CORS и аутентификацию, прикладной sudo и сохранение истории ephemeral-сессии. Все изменения только учебные; сервер, сборка и тесты не запускались.
 
+## Часть XXII. Серверные API и преобразование протоколов
+
+171. [OpenAI-совместимый сервер: два протокола](../../shai-http/src/apis/openai/mod.rs).
+172. [Chat Completions: модули](../../shai-http/src/apis/openai/completion/mod.rs).
+173. [Chat Completions: история, SSE и полный ответ](../../shai-http/src/apis/openai/completion/handler.rs).
+174. [Chat Completion chunks и завершение потока](../../shai-http/src/apis/openai/completion/formatter.rs).
+175. [Simple API: архитектура](../../shai-http/src/apis/simple/mod.rs).
+176. [Simple API: DTO и Serde](../../shai-http/src/apis/simple/types.rs).
+177. [Simple API: сессии и восстановление истории](../../shai-http/src/apis/simple/handler.rs).
+178. [SimpleFormatter: события и преобразование аргументов](../../shai-http/src/apis/simple/formatter.rs).
+179. [Responses API: архитектура](../../shai-http/src/apis/openai/response/mod.rs).
+180. [Responses API: типы событий и input](../../shai-http/src/apis/openai/response/types.rs).
+181. [Responses API: POST, GET и cancel](../../shai-http/src/apis/openai/response/handler.rs).
+182. [ResponseFormatter: output items и состояние](../../shai-http/src/apis/openai/response/formatter.rs).
+
+Практика: сравнить Chat Completions, Simple API и Responses по входным DTO, идентификаторам, потоковым событиям и терминальным состояниям. Проследить утрату типов аргументов при переходе к HashMap<String,String>, различить поле JSON type и SSE event, проверить обработку Paused и первый AgentEvent. Разделить отражённые параметры запроса, реальную конфигурацию агента и синтетические usage. Изучить ограничения store, GET и cancel. Все 22 Rust-файла и Cargo.toml shai-http прошли первый учебный проход. Исходная логика сохранена. Сборка, тесты и сервер не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -294,7 +311,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 166. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 178. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -472,18 +489,18 @@ limitations under the License.
 - [x] [`shai-core/src/tools/types.rs`](../../shai-core/src/tools/types.rs)
 - [x] [`shai-http/Cargo.toml`](../../shai-http/Cargo.toml)
 - [x] [`shai-http/src/apis/mod.rs`](../../shai-http/src/apis/mod.rs)
-- [ ] [`shai-http/src/apis/openai/completion/formatter.rs`](../../shai-http/src/apis/openai/completion/formatter.rs)
-- [ ] [`shai-http/src/apis/openai/completion/handler.rs`](../../shai-http/src/apis/openai/completion/handler.rs)
-- [ ] [`shai-http/src/apis/openai/completion/mod.rs`](../../shai-http/src/apis/openai/completion/mod.rs)
-- [ ] [`shai-http/src/apis/openai/mod.rs`](../../shai-http/src/apis/openai/mod.rs)
-- [ ] [`shai-http/src/apis/openai/response/formatter.rs`](../../shai-http/src/apis/openai/response/formatter.rs)
-- [ ] [`shai-http/src/apis/openai/response/handler.rs`](../../shai-http/src/apis/openai/response/handler.rs)
-- [ ] [`shai-http/src/apis/openai/response/mod.rs`](../../shai-http/src/apis/openai/response/mod.rs)
-- [ ] [`shai-http/src/apis/openai/response/types.rs`](../../shai-http/src/apis/openai/response/types.rs)
-- [ ] [`shai-http/src/apis/simple/formatter.rs`](../../shai-http/src/apis/simple/formatter.rs)
-- [ ] [`shai-http/src/apis/simple/handler.rs`](../../shai-http/src/apis/simple/handler.rs)
-- [ ] [`shai-http/src/apis/simple/mod.rs`](../../shai-http/src/apis/simple/mod.rs)
-- [ ] [`shai-http/src/apis/simple/types.rs`](../../shai-http/src/apis/simple/types.rs)
+- [x] [`shai-http/src/apis/openai/completion/formatter.rs`](../../shai-http/src/apis/openai/completion/formatter.rs)
+- [x] [`shai-http/src/apis/openai/completion/handler.rs`](../../shai-http/src/apis/openai/completion/handler.rs)
+- [x] [`shai-http/src/apis/openai/completion/mod.rs`](../../shai-http/src/apis/openai/completion/mod.rs)
+- [x] [`shai-http/src/apis/openai/mod.rs`](../../shai-http/src/apis/openai/mod.rs)
+- [x] [`shai-http/src/apis/openai/response/formatter.rs`](../../shai-http/src/apis/openai/response/formatter.rs)
+- [x] [`shai-http/src/apis/openai/response/handler.rs`](../../shai-http/src/apis/openai/response/handler.rs)
+- [x] [`shai-http/src/apis/openai/response/mod.rs`](../../shai-http/src/apis/openai/response/mod.rs)
+- [x] [`shai-http/src/apis/openai/response/types.rs`](../../shai-http/src/apis/openai/response/types.rs)
+- [x] [`shai-http/src/apis/simple/formatter.rs`](../../shai-http/src/apis/simple/formatter.rs)
+- [x] [`shai-http/src/apis/simple/handler.rs`](../../shai-http/src/apis/simple/handler.rs)
+- [x] [`shai-http/src/apis/simple/mod.rs`](../../shai-http/src/apis/simple/mod.rs)
+- [x] [`shai-http/src/apis/simple/types.rs`](../../shai-http/src/apis/simple/types.rs)
 - [x] [`shai-http/src/error.rs`](../../shai-http/src/error.rs)
 - [x] [`shai-http/src/http.rs`](../../shai-http/src/http.rs)
 - [x] [`shai-http/src/lib.rs`](../../shai-http/src/lib.rs)

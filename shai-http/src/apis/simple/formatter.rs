@@ -1,3 +1,44 @@
+//! # Урок 178. SimpleFormatter: сериализация событий и потеря типов
+//!
+//! SimpleFormatter хранит model и реализует EventFormatter
+//! с Output=MultiModalStreamingResponse. Каждое событие
+//! получает session_id и метку модели. Это идентификатор
+//! сессии, не уникальный ID отдельного события.
+//!
+//! BrainResult с Assistant Text возвращает assistant.
+//! Другие роли и нетекстовые части пропускаются.
+//! Ошибка Brain превращается в assistant="Error: ...",
+//! тогда как AgentEvent::Error заполняет result.error.
+//! Completed возвращает message без проверки success.
+//! Клиенту нужно учитывать, что текст может быть повторным,
+//! а не очередной токенной delta. Paused не форматируется,
+//! но общий helper может завершить поток при этом статусе.
+//!
+//! ToolCallStarted содержит имя и args, без результата.
+//! ToolCallCompleted сопоставляет Success/Error/Denied:
+//! Success копирует output одновременно в call.output
+//! и result.text, что дублирует данные в JSON.
+//! Error и Denied помещают текст ошибки в result.error
+//! и пустую строку в call.output. Нет исходного tool_call_id:
+//! если несколько одноимённых вызовов выполняются параллельно,
+//! сопоставление старта и результата может быть неоднозначным.
+//! Поля image/speech/text_stream/other/extra остаются None.
+//! Нет переноса длительности, usage и признака success
+//! терминального события.
+//!
+//! parameters_to_args принимает &Value. Для Object перебирает
+//! пары, сохраняет строку без внешних JSON-кавычек,
+//! а другие значения сериализует через serde_json::to_string.
+//! Необъектный аргумент помещается под ключом "params".
+//! HashMap не гарантирует порядок ключей; результат типизирован
+//! как String, поэтому обратное преобразование не сохраняет
+//! исходные типы JSON. Например true и "true" могут стать
+//! одинаковым текстом. Это удобный display-контракт,
+//! но не обратимое кодирование аргументов.
+//! Передача параметров и полного результата наружу может
+//! раскрывать чувствительные данные. Redaction здесь нет.
+//! Код сохранён; сетевые запросы не выполнялись.
+
 use async_trait::async_trait;
 use openai_dive::v1::resources::chat::{ChatMessage, ChatMessageContent};
 use shai_core::agent::AgentEvent;
@@ -72,6 +113,7 @@ impl EventFormatter for SimpleFormatter {
             AgentEvent::ToolCallCompleted { call, result, .. } => {
                 use shai_core::tools::ToolResult;
 
+                // Переводим статус и текст в собственный DTO Simple API.
                 let (tool_result, output_str) = match &result {
                     ToolResult::Success { output, .. } => (
                         ToolCallResult {
@@ -159,6 +201,7 @@ fn parameters_to_args(params: &serde_json::Value) -> HashMap<String, String> {
             for (key, value) in map {
                 let value_str = match value {
                     serde_json::Value::String(s) => s.clone(),
+                    // Числа, bool и объекты становятся строками, теряя исходный тип.
                     other => serde_json::to_string(other).unwrap_or_default(),
                 };
                 args.insert(key.clone(), value_str);

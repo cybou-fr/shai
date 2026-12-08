@@ -1,3 +1,44 @@
+//! # Урок 174. Chat Completion chunks: преобразование AgentEvent
+//!
+//! ChatCompletionFormatter хранит model, созданный один раз
+//! created и accumulated_text. SystemTime измеряет настенные
+//! часы, а не монотонную длительность; unwrap предполагает
+//! время после UNIX_EPOCH. Приведение секунд к u32 не проверяется.
+//! create_chunk строит единственный choice с index=0.
+//! Для каждого chunk создаётся новый UUID chatcmpl-*, хотя
+//! обычно клиенту нужен общий ID одного потокового ответа.
+//! usage отсутствует, created и model повторяются.
+//!
+//! EventFormatter::format_event получает событие по значению.
+//! BrainResult с Assistant Text заменяет accumulated_text
+//! и возвращает None. Название accumulated не означает
+//! append: хранится последний текстовый ответ Brain.
+//! Ошибку BrainResult форматтер выдаёт как текст Assistant
+//! с finish_reason StopSequenceReached. Такое поле само по себе
+//! не останавливает общий SSE stream, поскольку он проверяет
+//! исходный AgentEvent, а не содержимое delta.
+//!
+//! ToolCallStarted и ToolCallCompleted генерируют текстовые
+//! метки в reasoning_content, без структурированных tool_calls.
+//! Success/Error/Denied различаются в строках; результат
+//! инструмента целиком не передаётся, ошибка сокращается
+//! до первой строки. Это телеметрия действий сервера,
+//! не reasoning LLM и не запрос клиенту выполнить функцию.
+//!
+//! Completed заменяет accumulated_text только при непустом
+//! message, затем отдаёт весь текст одним delta с finish_reason.
+//! Это поток событий агентного цикла, а не streaming отдельных
+//! токенов языковой модели. success не проверяется.
+//! AgentEvent::Error тоже превращается в обычный текст ошибки.
+//! StatusChanged в Paused не обрабатывается: при stop_on_pause=true
+//! общий SSE helper завершает поток без выдачи накопленного
+//! текста, если до этого не было Completed.
+//! TokenUsage, остальные модальности и reasoning модели
+//! не сохраняются. Нет отдельного [DONE] в этом formatter.
+//! Для полной совместимости нужны стабильный ID, корректное
+//! завершение на Paused, учёт usage и согласованная обработка
+//! ошибок. Здесь поведение сохранено, тесты не запускались.
+
 use async_trait::async_trait;
 use openai_dive::v1::resources::chat::{
     ChatCompletionChunkChoice, ChatCompletionChunkResponse, ChatMessage, ChatMessageContent,
@@ -37,6 +78,7 @@ impl ChatCompletionFormatter {
         finish_reason: Option<FinishReason>,
     ) -> ChatCompletionChunkResponse {
         ChatCompletionChunkResponse {
+            // Каждый chunk получает отдельный ID, а не общий ID ответа.
             id: Some(format!("chatcmpl-{}", Uuid::new_v4())),
             object: "chat.completion.chunk".to_string(),
             created: self.created,
@@ -69,6 +111,7 @@ impl EventFormatter for ChatCompletionFormatter {
                         } = msg
                         {
                             // Accumulate the text for final response
+                            // Заменяем последнее сообщение, не дописываем delta.
                             self.accumulated_text = text;
                         }
                         None
@@ -133,6 +176,7 @@ impl EventFormatter for ChatCompletionFormatter {
             }
 
             // Agent completed - stream final content as delta
+            // Финальный текст выдаётся на Completed, но не на Paused.
             AgentEvent::Completed { message, .. } => {
                 if !message.is_empty() {
                     self.accumulated_text = message;

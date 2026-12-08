@@ -1,4 +1,81 @@
 #![allow(clippy::collapsible_match)]
+//! # Урок 173. Chat Completions: входная история и полный ответ
+//!
+//! State(state): State<ServerState> и ApiJson(payload) — шаблоны
+//! деструктуризации extractors Axum прямо в параметрах функции.
+//! State получает общее состояние Router, ApiJson разбирает JSON
+//! в ChatCompletionParameters. Result<Response, ErrorResponse>
+//! позволяет вернуть HTTP-ответ или прикладную ошибку.
+//! #![allow(clippy::collapsible_match)] отключает конкретный lint,
+//! а не меняет поведение вложенных match.
+//!
+//! ## Выбор режима
+//!
+//! Два UUID независимо идентифицируют HTTP-запрос и сессию.
+//! payload.stream.unwrap_or(false) делает обычный ответ
+//! режимом по умолчанию. Оба пути создают ephemeral-сессию.
+//! payload.model передаётся как agent_name в SessionManager:
+//! это выбор профиля SHAI, а не обязательно прямой выбор
+//! идентификатора LLM-модели. Метка model в ответе копируется
+//! из запроса и не подтверждает модель фактического провайдера.
+//! Остальные параметры (temperature, лимиты, tools, tool_choice
+//! и т. п.) не передаются этому builder агента напрямую.
+//! Следовательно, синтаксически принятые настройки могут
+//! не влиять на исполнение.
+//!
+//! В streaming-пути handle_request передаёт trace и возвращает
+//! RequestSession с подпиской и guard. Formatter владеет состоянием
+//! представления. session_to_sse_stream(..., true) завершает
+//! поток при Completed или Paused, согласно реальному условию
+//! в streaming.rs. Sse::new строит HTTP body, который читается
+//! клиентом по мере поступления событий. Здесь нет явного
+//! keep-alive или добавления финального маркера [DONE].
+//!
+//! ## Непотоковый ответ
+//!
+//! BroadcastStream оборачивает получатель событий.
+//! while let Some(result) = next().await читает последовательность.
+//! matches! заранее вычисляет терминальность, не потребляя
+//! нужные поля события. BrainResult с Assistant Text заменяет
+//! final_message, а Completed присваивает ему message даже
+//! при пустом значении. Это последнее сообщение, не конкатенация
+//! всех фрагментов ответа. ToolCallStarted/Completed добавляют
+//! строки о ходе инструментов в reasoning_steps.
+//! Эти строки — журнал действий, а не скрытые рассуждения модели.
+//! ToolResult::Error отображает первую строку ошибки.
+//! Ошибки BrainResult и AgentEvent::Error отдельно не превращаются
+//! в HTTP-ошибку, а success у Completed игнорируется.
+//!
+//! При Paused или Completed цикл прекращается; при закрытом
+//! канале тоже строится ответ, даже без терминального события.
+//! Ошибка самого BroadcastStream возвращает 500.
+//! Оставшиеся поля RequestSession, включая lifecycle, живут
+//! до окончания функции, поэтому guard не теряется сразу
+//! при перемещении event_rx.
+//! Новый ChatCompletionResponse содержит один choice и
+//! StopSequenceReached независимо от причины завершения.
+//! usage заполнен нулями, TokenUsage не суммируется.
+//! Внешний результат может выглядеть успешным после ошибки
+//! агента. id и timestamp синтетические; unwrap системного
+//! времени может panic, as u32 не проверяет диапазон.
+//! Формирование ответа не гарантирует завершение async cleanup.
+//!
+//! ## Преобразование сообщений
+//!
+//! build_message_trace принимает &ChatCompletionParameters,
+//! создаёт новый Vec и обходит заимствованные сообщения.
+//! System сохраняется только с Text, User с ContentPart
+//! преобразуется в текстовые части, объединённые LF.
+//! Изображения и другие части пропускаются. Пустой User
+//! не добавляется. Assistant сохраняется только с Text,
+//! причём прежние tool_calls, reasoning, audio и refusal
+//! заменяются None. Tool и Developer игнорируются веткой _.
+//! Это проекция истории с потерями, не прозрачный прокси.
+//! Не сохраняются пары вызов/результат инструментов клиента.
+//! Внешняя история — входные данные, а не доказательство
+//! выполненных инструментов или предоставленных полномочий.
+//! Исходная логика сохранена, серверные тесты не запускались.
+
 use axum::{
     extract::State,
     response::{IntoResponse, Json, Response, Sse},
@@ -25,6 +102,7 @@ pub async fn handle_chat_completion(
     let request_id = Uuid::new_v4();
     let session_id = Uuid::new_v4().to_string();
 
+    // Отсутствующий флаг выбирает полный ответ.
     let is_streaming = payload.stream.unwrap_or(false);
     info!(
         "[{}] POST /v1/chat/completions model={} stream={} (ephemeral)",
@@ -46,6 +124,7 @@ async fn handle_chat_completion_stream(
     request_id: Uuid,
     session_id: String,
 ) -> Result<Response, ErrorResponse> {
+    // Проекция входной истории, не передача всех параметров LLM.
     let trace = build_message_trace(&payload);
     let model = payload.model.clone();
 
@@ -105,6 +184,7 @@ async fn handle_chat_completion_non_stream(
         .map_err(|e| ErrorResponse::internal_error(format!("Failed to handle request: {}", e)))?;
 
     // Collect events - accumulate both content and reasoning (tool calls)
+    // Остальные поля RequestSession продолжают владеть lifecycle.
     let mut event_stream = BroadcastStream::new(request_session.event_rx);
     let mut final_message = String::new();
     let mut reasoning_steps = Vec::new();
@@ -124,6 +204,7 @@ async fn handle_chat_completion_non_stream(
 
                 match event {
                     AgentEvent::Completed { message, .. } => {
+                        // Последнее Completed заменяет накопленный текст, даже если пуст.
                         final_message = message;
                     }
                     AgentEvent::BrainResult { thought, .. } => {
@@ -201,6 +282,7 @@ async fn handle_chat_completion_non_stream(
             finish_reason: Some(FinishReason::StopSequenceReached),
             logprobs: None,
         }],
+        // Нулевые значения синтетические: TokenUsage не суммируется.
         usage: Some(Usage {
             prompt_tokens: Some(0),
             completion_tokens: Some(0),
