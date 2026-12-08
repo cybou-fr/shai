@@ -1,3 +1,101 @@
+//! # Урок 157. Интеграционные тесты AgentCore без реальной LLM
+//!
+//! Тесты используют управляемые реализации Brain, чтобы проверять
+//! агентный цикл отдельно от нестабильных ответов провайдера.
+//! Это dependency injection: AgentBuilder получает Box<dyn Brain>,
+//! поэтому настоящий CoderBrain можно заменить тестовым объектом.
+//! #[tokio::test] создаёт runtime для async-функции.
+//! init_test_logging настраивает диагностику.
+//!
+//! ## Тестовый инструмент и Brain
+//!
+//! SleepParams выводит Serialize, Deserialize и JsonSchema.
+//! Отсутствующее duration_ms получает 1000 через serde(default).
+//! SleepingTool хранит собственное duration_ms, переданное new.
+//! #[tool(...)] — процедурный макрос из shai-macros,
+//! создающий адаптацию метода к интерфейсу инструментов.
+//! execute принимает _params, но игнорирует значение параметра:
+//! длительность выбирается из поля self. Вызов sleep().await
+//! приостанавливает задачу, не блокируя поток обычным sleep.
+//! ToolResult::success возвращает синтетический текст.
+//!
+//! SleepingThinker хранит bool called_tool. Первый next_step
+//! возвращает Assistant с ToolCall, последующие — agent_pause
+//! с текстом we are done. &mut self позволяет менять флаг.
+//! ThinkerContext и ToolBudgetRef игнорируются, поэтому этот
+//! Brain не зависит от результата инструмента и не проверяет цель.
+//! Состояние флага не сбрасывается при новом пользовательском ходе.
+//! Вызов инструмента здесь заранее запрограммирован, а не
+//! получен от LLM.
+//!
+//! ## Отмена и возобновление
+//!
+//! test_stop_current_task создаёт инструмент на 5000 мс,
+//! агента с goal и sudo. Sudo означает обход интерактивного
+//! разрешения приложения, а не повышение прав ОС.
+//! controller предоставляет канал управления AgentCore.
+//! tokio::spawn(async move { agent.run().await }) переносит
+//! агента в отдельную Future и возвращает JoinHandle.
+//! Instant::now измеряет прошедшее время монотонным способом.
+//! После 500 мс тест получает состояние агента.
+//! Если тот уже успешно завершился, тест возвращается раньше
+//! и фактически не проверяет отмену. Drop JoinHandle не является
+//! явной отменой задачи; runtime завершает оставшиеся задачи
+//! согласно своему жизненному циклу.
+//!
+//! StopCurrentTask отправляется через контроллер.
+//! Проверка elapsed < 3000 мс измеряет время от запуска
+//! до ответа на запрос, а не независимо подтверждённое завершение
+//! самого инструмента. Финальное состояние печатается, но
+//! не утверждается через assert. Затем после задержки
+//! отправляется SendUserInput, контроллер закрывается,
+//! а handle.await ожидает результат задачи.
+//! Этот сценарий проверяет путь stop/resume/drop, но не строго
+//! отсутствие фоновой работы или конкретный результат отмены.
+//! expect на отправке проверяет Result, а не каждый вариант
+//! AgentResponse.
+//!
+//! ## Нормальное завершение и события
+//!
+//! test_tool_completes_normally запускает инструмент на 1000 мс.
+//! Время измеряется после spawn и проверяется широким диапазоном
+//! от 10 мс до 5 секунд. Порог не доказывает ровно одну секунду
+//! работы. handle.await.unwrap() снимает JoinError, затем
+//! match обрабатывает Result самого агента.
+//! Проверяются success, непустой trace и наличие Assistant content,
+//! но не точное соответствие Tool-ответа ожидаемому результату.
+//!
+//! test_event_handling использует Arc<tokio::sync::Mutex<Vec<String>>>.
+//! Клон Arc переносится в замыкание on_event через move.
+//! try_lock не ждёт: при занятом Mutex событие пропускается.
+//! Debug превращает событие в строку, которая затем проверяется
+//! через contains. После завершения агента тест ждёт 100 мс,
+//! но эта задержка не является детерминированным барьером
+//! доставки всех событий. Проверяется наличие StatusChanged
+//! и слова Running, а не точная последовательность переходов.
+//! Результат агента после снятия JoinError игнорируется.
+//!
+//! ## Реальные файловые инструменты
+//!
+//! RealToolsThinker увеличивает step и на первом шаге
+//! генерирует ls для ".", на втором — read для "./Cargo.toml",
+//! затем возвращает заранее заданный успех через agent_pause.
+//! JSON arguments сериализуются строкой. Реальный ReadTool
+//! в проекте ожидает свою схему; тестовый объект с path
+//! верхнего уровня следует сопоставить с актуальным ReadParams.
+//! В тесте используются настоящие LsTool и ReadTool, но
+//! нет собственного TempDir/CWD: результат зависит от окружения.
+//! Проверки ищут имена ls/read в Assistant tool_calls,
+//! не подтверждают успешные ToolResult или содержание файла.
+//! Следовательно, даже ошибка выполнения может не быть
+//! замечена заранее запрограммированным Brain.
+//!
+//! Эти тесты полезны для проверки проводки AgentCore,
+//! но более строгая проверка требует assertions по событиям,
+//! состояниям, реальным результатам и cancellation, а также
+//! детерминированной фикстуры и тайм-аутов.
+//! Никакие тесты в данном проходе не запускались.
+
 use super::brain::{Brain, ThinkerContext, ToolBudgetRef};
 use super::builder::AgentBuilder;
 use super::error::AgentError;
@@ -42,6 +140,7 @@ impl SleepingTool {
     description = "A tool that sleeps for a specified duration"
 )]
 impl SleepingTool {
+    // Длительность берётся из self, а не из аргумента инструмента.
     async fn execute(&self, _params: SleepParams) -> ToolResult {
         tokio::time::sleep(Duration::from_millis(self.duration_ms)).await;
         ToolResult::success("Finished sleeping".to_string())
@@ -66,6 +165,7 @@ impl Brain for SleepingThinker {
         _: ThinkerContext,
         _: ToolBudgetRef,
     ) -> Result<ThinkerDecision, AgentError> {
+        // Детерминированный Brain вместо обращения к LLM.
         if !self.called_tool {
             self.called_tool = true;
             // On first call, use the sleeping tool
@@ -113,6 +213,7 @@ async fn test_stop_current_task() {
 
     let mut controller = agent.controller();
     let start_time = std::time::Instant::now();
+    // Переносим агента в асинхронную задачу.
     let handle = tokio::spawn(async move { agent.run().await });
 
     // Give the agent some time to start thinking or executing tool
@@ -139,6 +240,7 @@ async fn test_stop_current_task() {
         .expect("Failed to stop current task");
 
     // Check that task was cancelled quickly
+    // Измеряем интервал от старта, не отдельно завершение отмены.
     let elapsed = start_time.elapsed();
     assert!(
         elapsed < Duration::from_millis(3000),
@@ -271,6 +373,7 @@ async fn test_event_handling() {
 
     agent = agent.on_event(move |event| {
         let event_str = format!("{:?}", event);
+        // При занятом Mutex событие не сохраняется.
         if let Ok(mut events) = events_clone.try_lock() {
             events.push(event_str);
         }
@@ -428,6 +531,7 @@ async fn test_agent_with_real_tools() {
             );
 
             // Check that both tools were called by looking at assistant messages
+            // Имена предложенных вызовов не доказывают успех их выполнения.
             let all_tool_calls: Vec<_> = agent_result
                 .trace
                 .iter()

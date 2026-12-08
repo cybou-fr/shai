@@ -1,3 +1,125 @@
+//! # Урок 155. PrettyFormatter: представление событий в терминале
+//!
+//! PrettyFormatter превращает AgentEvent и ToolResult в строки
+//! для интерфейса. Он не управляет AgentCore и не исполняет
+//! инструменты. Поля skin: MadSkin и max_preview_lines задают
+//! рендеринг Markdown и максимальное число строк предпросмотра.
+//! Default вызывает new, а конструкторы делегируют общему helper.
+//! ThemePreference выбирает light/dark; set_theme заменяет skin.
+//! Тема влияет на представление, не на данные истории.
+//!
+//! ## События и типы сообщений
+//!
+//! format_event возвращает Option<String>: None означает,
+//! что данный обработчик не создаёт строку для события.
+//! ThinkingStart, ToolCallStarted, StatusChanged, TokenUsage,
+//! TodoUpdated, UserInputRequired и PermissionRequired в этом
+//! пути скрываются. Это не отмена событий и не решение о правах:
+//! другие компоненты могут отображать их отдельно.
+//! ToolCallCompleted передаётся format_tool_result, BrainResult —
+//! format_thinking. Error и Completed получают Markdown и
+//! цвет в зависимости от статуса. В конце map добавляет LF
+//! только для Some, сохраняя None.
+//!
+//! UserInput разбивается через lines().collect::<Vec<&str>>().
+//! &str заимствуют исходный текст, не создавая копию каждой строки.
+//! Для одной строки выводится ANSI-префикс >, затем Markdown.
+//! Для нескольких первая выводится непосредственно, остальные
+//! объединяются, форматируются и получают отступ.
+//! Пустой input даёт пустой Vec; ветка else обращается к lines[0],
+//! что может вызвать panic. Вызов pop удаляет последний char,
+//! предполагаемый здесь завершающим переводом строки.
+//! Clone skin позволяет менять цвет для конкретного события,
+//! не изменяя основную тему.
+//!
+//! format_thinking принимает &Result<ChatMessage, AgentError>.
+//! В случае Assistant различаются content и reasoning_content.
+//! is_none_or проверяет отсутствие или указанное условие;
+//! as_deref превращает Option<String> по ссылке в Option<&str>.
+//! filter отбрасывает пустые строки, map строит представление,
+//! and_then может вернуть None. Массив из двух Option<String>
+//! через into_iter().flatten().collect() даёт только имеющиеся части.
+//! then лениво формирует итог при непустом Vec.
+//! Отображаемое reasoning — текст, который передал провайдер,
+//! а не доказательство доступа к скрытым вычислениям модели.
+//! Другие модальности и поле reasoning напрямую не отображаются.
+//! Err форматируется отдельно, остальные роли дают None.
+//!
+//! ## Индикация выполнения
+//!
+//! SPINNER_FRAMES — массив из десяти &'static str с Unicode
+//! Braille-символами. frame вычисляется из UTC timestamp_millis,
+//! делённого на 100, затем берётся остаток от длины массива.
+//! При периодической перерисовке символ меняется примерно
+//! каждые 100 мс. Сам formatter не создаёт таймер или задачу.
+//! Это визуальная активность, не процент завершения.
+//! format_tool_started и format_tool_running выбирают имя,
+//! контекст и ANSI-префикс. Отдельный случай ls называется List.
+//! capitalize_first обрабатывает первый Unicode char; uppercase
+//! может состоять из нескольких char, поэтому collect::<String>().
+//!
+//! ## Форматирование результатов
+//!
+//! matches!(result, ToolResult::Success { .. }) выбирает зелёный
+//! цвет, остальные результаты — красный.
+//! Read/Find/Ls показываются компактно, без содержимого
+//! успешного результата; Read дополнительно извлекает offset
+//! и limit только первого элемента files. Ошибки и Denied
+//! отображаются явно. Результат с несколькими файлами может
+//! быть шире показанного контекста.
+//!
+//! Для прочих инструментов пустой output обозначается Completed,
+//! иначе вычисляется число строк и длина. String::len() считает
+//! байты UTF-8, хотя интерфейс называет их chars.
+//! Preview включён только для перечисленных имён (bash, edit,
+//! multiedit, write, todo_read, todo_write). take ограничивает
+//! строки, но не число байтов: одна длинная строка может быть
+//! очень большой. Знак + или - в начале строки эвристически
+//! окрашивается как diff, исключая ++ и --. Это не parser diff.
+//! Для write путь используется для highlight_content:
+//! фрагмент собирается без отступов, подсвечивается, затем
+//! строки снова получают отступ. Частичный исходник может
+//! не содержать достаточно контекста для точного разбора.
+//! Обрезание относится к UI, не меняет исходный ToolResult.
+//! Markdown и ANSI работают совместно; отдельного надёжного
+//! фильтра всех управляющих символов в этом модуле нет.
+//!
+//! ## Извлечение контекста и параметров
+//!
+//! extract_primary_param получает &Value, проверяет объект,
+//! затем ищет предпочтительные строковые поля в зависимости
+//! от имени инструмента. При отсутствии ищет files[0].path,
+//! потом первую строку из объекта. Это эвристика представления:
+//! она может скрыть остальные важные параметры либо выбрать
+//! чувствительное значение. Возвращаемый кортеж содержит
+//! имя поля и форматированный текст.
+//! format_path удаляет все совпадения строки CWD + "/"
+//! через replace, не только префикс пути. Он используется
+//! даже для команд и произвольных строк, не выполняет
+//! нормализацию компонентов Path и не проверяет доступ.
+//! На Windows разделитель может отличаться.
+//!
+//! format_toolcall при Some(preview) сразу возвращает его Display,
+//! не показывает параметры отдельно. Иначе удаляет из списка
+//! первичный параметр, уже показанный в заголовке, и форматирует
+//! остальные поля. Проверка as_object().is_none_or(...) исключает
+//! необъектные значения, поэтому fallback match для них
+//! фактически недостижим при данном условии.
+//! format_tool_parameter обрабатывает варианты JSON: строки,
+//! числа, bool, null и форматированный JSON массивов/объектов.
+//! Это текст для человека, не валидатор аргументов.
+//!
+//! ## Тесты и ограничения
+//!
+//! Тесты проверяют десять кадров, создание тем, их переключение
+//! и наличие кадра/контекста в строке работающего инструмента.
+//! Они не запускают Bash и не проверяют реальную анимацию.
+//! Не охвачены пустой UserInput, Unicode-длина, очень длинные
+//! строки, управляющие последовательности и все варианты
+//! AgentEvent. Отображение ошибок и разрешений следует
+//! проверять на уровне полного интерфейса отдельно.
+//! В текущем проходе изменены только комментарии.
+
 use crate::agent::{AgentError, AgentEvent};
 use crate::config::tui::ThemePreference;
 use crate::tools::highlight::highlight_content;
@@ -60,6 +182,7 @@ impl PrettyFormatter {
 
     /// Format an agent event into a displayable string
     pub fn format_event(&self, event: &AgentEvent) -> Option<String> {
+        // None скрывает событие только для данного представления.
         match event {
             AgentEvent::ThinkingStart => None,
             AgentEvent::BrainResult { thought, .. } => self.format_thinking(thought),
@@ -76,6 +199,7 @@ impl PrettyFormatter {
             }
             AgentEvent::UserInput { input } => {
                 // Display > literally, then process the content as markdown
+                // Заимствованные строки; пустой ввод требует отдельной проверки.
                 let lines: Vec<&str> = input.lines().collect();
                 let mut output = String::new();
 
@@ -87,6 +211,7 @@ impl PrettyFormatter {
                     output.push_str(&user_skin.term_text(input).to_string());
                 } else {
                     // Multi-line: ANSI prefix for first line, then markdown for rest
+                    // Индекс предполагает хотя бы одну строку.
                     output.push_str(&format!("\x1b[36m>\x1b[0m {}", lines[0]));
 
                     if lines.len() > 1 {
@@ -237,6 +362,7 @@ impl PrettyFormatter {
         let context = Self::extract_primary_param(&call.parameters, &call.tool_name);
 
         let mut output = String::new();
+        // Вычисляем кадр по времени, но не запускаем таймер.
         let frame = (Utc::now().timestamp_millis() / 100) as usize % SPINNER_FRAMES.len();
         let bullet = SPINNER_FRAMES[frame];
         if let Some((_, ctx)) = context {
@@ -336,6 +462,7 @@ impl PrettyFormatter {
                     output.push_str("  → \x1b[1mCompleted\x1b[0m");
                 } else {
                     let lines = tool_output.lines().count();
+                    // len() возвращает UTF-8 байты, несмотря на имя chars.
                     let chars = tool_output.len();
 
                     // Use ANSI codes: bold numbers, normal text
@@ -354,6 +481,7 @@ impl PrettyFormatter {
                         "bash" | "edit" | "multiedit" | "write" | "todo_read" | "todo_write"
                     ) {
                         let preview_lines: Vec<&str> =
+                            // Ограничиваем строки предпросмотра, не байты и не оригинал.
                             tool_output.lines().take(self.max_preview_lines).collect();
                         if !preview_lines.is_empty() {
                             // Determine if we should syntax-highlight this output
@@ -481,6 +609,7 @@ impl PrettyFormatter {
         if let Ok(current_dir) = std::env::current_dir() {
             if let Some(current_path) = current_dir.to_str() {
                 let prefix = format!("{}/", current_path);
+                // Удаляются все буквальные совпадения, не только префикс пути.
                 return path.replace(&prefix, "");
             }
         }

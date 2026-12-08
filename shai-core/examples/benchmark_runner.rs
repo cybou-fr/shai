@@ -1,3 +1,75 @@
+//! # Урок 158. Benchmark Runner: запуск сценариев и агрегация результатов
+//!
+//! Этот пример запускает measurement_harness отдельным процессом
+//! для каждого JSON-сценария. Report, ReportSummary и VerifyResult
+//! выводят Deserialize, чтобы читать только необходимые поля
+//! отчёта harness. Неизвестные поля JSON по умолчанию игнорируются.
+//! Это агрегатор испытаний агента, а не microbenchmark Rust-функции.
+//! Он не измеряет автоматически p50/p95, дисперсию или
+//! достоверность сравнения разных моделей.
+//!
+//! ## CLI и список сценариев
+//!
+//! std::env::args возвращает аргументы процесса как String;
+//! первый — имя программы. parse_args проверяет число аргументов,
+//! при отсутствии сценария пишет usage в stderr и exit(1).
+//! Срез args[1..].to_vec() копирует все остальные строки.
+//! collect_scripts превращает аргументы в PathBuf.
+//! Каталог читается через read_dir, filter_map пропускает
+//! ошибочные записи, extension выбирает json. Список сортируется
+//! внутри каждого каталога, не рекурсивно.
+//! Не проверяются дубликаты и тип каждой записи с расширением json.
+//! Ошибка read_dir подавляется; несуществующий аргумент,
+//! не распознанный как каталог, передаётся дальше как путь.
+//!
+//! ## Сборка и запуск
+//!
+//! build_harness запускает cargo build --example measurement_harness
+//! с отдельными аргументами через std::process::Command.
+//! output() синхронно ждёт завершения и собирает stdout/stderr.
+//! Статус проверяется; stderr преобразуется через from_utf8_lossy.
+//! Нет заданного package, target-dir или тайм-аута.
+//! run_benchmark предполагает бинарник по пути
+//! target/debug/examples/measurement_harness относительно CWD.
+//! Это зависит от текущей платформы, настроек Cargo и каталога.
+//! Запускается дочерний процесс с --output-dir и путём сценария.
+//! Код не проверяет его exit status, а ищет в stdout маркеры
+//! HARNESS_JSON_BEGIN/END. find возвращает байтовый индекс,
+//! срез между ASCII-маркерами выделяет JSON.
+//! Посторонний вывод с такими же маркерами может нарушить разбор.
+//! Ошибки запуска превращаются в None, stderr harness не
+//! выводится этим helper целиком. Отдельного timeout нет.
+//!
+//! truncate_str использует s.len() и байтовый срез.
+//! Если граница проходит внутри Unicode-символа, возможен panic;
+//! max_len < 3 также проблемен при усечении.
+//! format_status различает PASS, FAIL и NO VERIFY:
+//! пустой список проверок не считается успешной верификацией.
+//! all требует успеха каждого предоставленного элемента.
+//!
+//! ## Агрегирование
+//!
+//! main формирует каталог benchmarks-<unix timestamp> с
+//! секундной точностью. Запуски в одну секунду могут совпасть.
+//! Имя подкаталога берётся из file_stem: одинаковые имена
+//! скриптов из разных каталогов могут использовать один output.
+//! Сценарии выполняются последовательно, успешный JSON Report
+//! добавляется в Vec, отсутствие отчёта только печатается.
+//! Следовательно, отчёт FAIL и отсутствие отчёта — разные
+//! состояния, но последнее не учитывается в финальных счётчиках.
+//!
+//! Таблица форматирует поля через ширину и выравнивание.
+//! Токены вычисляются input + output без повторного добавления
+//! cached, длительность миллисекунд преобразуется в секунды
+//! через f64. sum агрегирует только полученные отчёты.
+//! Число passed/failed/no_verify не обязательно равно числу
+//! всех запущенных сценариев; программа не возвращает отдельный
+//! неуспешный exit code при FAIL или отсутствующем отчёте.
+//! Нет повторных измерений, контроля конфигурации или статистики
+//! разброса. Для сравнения агентов нужно фиксировать модели,
+//! версии, сценарии, число запусков, ошибки и условия выполнения.
+//! В текущем проходе benchmark не запускался.
+
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::process::Command;
@@ -67,6 +139,7 @@ fn collect_scripts(args: &[String]) -> Vec<PathBuf> {
 
 fn build_harness() -> Result<(), String> {
     eprintln!("Compiling measurement_harness...");
+    // Синхронная сборка дочернего исполняемого примера.
     let output = Command::new("cargo")
         .args(["build", "--example", "measurement_harness"])
         .output()
@@ -93,6 +166,7 @@ fn run_benchmark(script_path: &PathBuf, output_dir: &str) -> Option<Report> {
         .output()
         .ok()?;
 
+    // JSON ищется в stdout без проверки статуса процесса.
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     let begin_marker = "<<<HARNESS_JSON_BEGIN>>>\n";
@@ -128,6 +202,7 @@ fn truncate_str(s: &str, max_len: usize) -> String {
     if s.len() <= max_len {
         s.to_string()
     } else {
+        // Байтовый срез может пересечь границу UTF-8 char.
         format!("{}...", &s[..max_len - 3])
     }
 }
@@ -152,6 +227,7 @@ fn main() {
     }
 
     // Create a parent directory for this benchmark run
+    // Секундная точность допускает совпадающие имена каталогов.
     let run_id = chrono::Utc::now().timestamp();
     let run_dir = format!("benchmarks-{}", run_id);
     std::fs::create_dir_all(&run_dir).expect("Failed to create benchmark output directory");
@@ -184,6 +260,7 @@ fn main() {
                 total_tokens,
                 report.total_duration_ms as f64 / 1000.0,
             );
+            // В агрегат попадают только сценарии с разобранным отчётом.
             reports.push(report);
         } else {
             eprintln!("  FAILED to produce output");

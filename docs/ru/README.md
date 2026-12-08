@@ -252,6 +252,18 @@ limitations under the License.
 
 Практика: сравнить отсутствующий объект и пустой объект JSON при serde(default), проследить приоритет нового и legacy-файла, вычислить битовую маску сочетания клавиш. Различать trace, tracing events и логи ошибок LLM. Проследить save/load сессии, объяснить разницу между лексической проверкой пути, авторизацией, атомарностью rename и долговечностью данных. Проверить область действия TOML-таблицы целевых зависимостей. Исходная логика, лицензии и настройки сохранены. Сборка и тесты не запускались.
 
+## Часть XX. Вывод агента, тестирование и измерения
+
+154. [FileEventLogger: файловые события и диагностика](../../shai-core/src/agent/output/log.rs).
+155. [PrettyFormatter: Markdown, ANSI и представление результатов](../../shai-core/src/agent/output/pretty.rs).
+156. [StdoutEventManager: адаптер вывода](../../shai-core/src/agent/output/stdout.rs).
+157. [Интеграционные тесты AgentCore с тестовым Brain](../../shai-core/src/agent/tests.rs).
+158. [Benchmark Runner: процессы и агрегация](../../shai-core/examples/benchmark_runner.rs).
+159. [Measurement Harness: метрики, fixture и проверка](../../shai-core/examples/measurement_harness.rs).
+160. [OAuth-практикум: конфиденциальность токена](../../shai-core/examples/oauth_test.rs).
+
+Практика: отделить события от их терминального представления, сравнить stderr и stdout, проследить тестовый Brain и cancellation через controller. Рассчитать cache_hit_rate и compaction_ratio по синтетическим данным, отличать неуспешную верификацию от отсутствующего отчёта и определить границы измеряемого интервала. Разобрать риски исполняемых benchmark-сценариев и вывода OAuth-токена. Все Rust-файлы и Cargo.toml shai-core прошли первый учебный проход. Исходная логика сохранена. Сборка, тесты, benchmark и OAuth не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -267,7 +279,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 150. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 157. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -322,9 +334,9 @@ limitations under the License.
 - [ ] [`shai-cli/src/tui/ui_state.rs`](../../shai-cli/src/tui/ui_state.rs)
 - [ ] [`shai-cli/src/tui/viewer.rs`](../../shai-cli/src/tui/viewer.rs)
 - [x] [`shai-core/Cargo.toml`](../../shai-core/Cargo.toml)
-- [ ] [`shai-core/examples/benchmark_runner.rs`](../../shai-core/examples/benchmark_runner.rs)
-- [ ] [`shai-core/examples/measurement_harness.rs`](../../shai-core/examples/measurement_harness.rs)
-- [ ] [`shai-core/examples/oauth_test.rs`](../../shai-core/examples/oauth_test.rs)
+- [x] [`shai-core/examples/benchmark_runner.rs`](../../shai-core/examples/benchmark_runner.rs)
+- [x] [`shai-core/examples/measurement_harness.rs`](../../shai-core/examples/measurement_harness.rs)
+- [x] [`shai-core/examples/oauth_test.rs`](../../shai-core/examples/oauth_test.rs)
 - [x] [`shai-core/src/agent/actions/brain.rs`](../../shai-core/src/agent/actions/brain.rs)
 - [x] [`shai-core/src/agent/actions/mod.rs`](../../shai-core/src/agent/actions/mod.rs)
 - [x] [`shai-core/src/agent/actions/tools.rs`](../../shai-core/src/agent/actions/tools.rs)
@@ -335,10 +347,10 @@ limitations under the License.
 - [x] [`shai-core/src/agent/error.rs`](../../shai-core/src/agent/error.rs)
 - [x] [`shai-core/src/agent/events.rs`](../../shai-core/src/agent/events.rs)
 - [x] [`shai-core/src/agent/mod.rs`](../../shai-core/src/agent/mod.rs)
-- [ ] [`shai-core/src/agent/output/log.rs`](../../shai-core/src/agent/output/log.rs)
+- [x] [`shai-core/src/agent/output/log.rs`](../../shai-core/src/agent/output/log.rs)
 - [x] [`shai-core/src/agent/output/mod.rs`](../../shai-core/src/agent/output/mod.rs)
-- [ ] [`shai-core/src/agent/output/pretty.rs`](../../shai-core/src/agent/output/pretty.rs)
-- [ ] [`shai-core/src/agent/output/stdout.rs`](../../shai-core/src/agent/output/stdout.rs)
+- [x] [`shai-core/src/agent/output/pretty.rs`](../../shai-core/src/agent/output/pretty.rs)
+- [x] [`shai-core/src/agent/output/stdout.rs`](../../shai-core/src/agent/output/stdout.rs)
 - [x] [`shai-core/src/agent/protocol.rs`](../../shai-core/src/agent/protocol.rs)
 - [x] [`shai-core/src/agent/states/mod.rs`](../../shai-core/src/agent/states/mod.rs)
 - [x] [`shai-core/src/agent/states/pause.rs`](../../shai-core/src/agent/states/pause.rs)
@@ -347,7 +359,7 @@ limitations under the License.
 - [x] [`shai-core/src/agent/states/starting.rs`](../../shai-core/src/agent/states/starting.rs)
 - [x] [`shai-core/src/agent/states/states.rs`](../../shai-core/src/agent/states/states.rs)
 - [x] [`shai-core/src/agent/states/terminal.rs`](../../shai-core/src/agent/states/terminal.rs)
-- [ ] [`shai-core/src/agent/tests.rs`](../../shai-core/src/agent/tests.rs)
+- [x] [`shai-core/src/agent/tests.rs`](../../shai-core/src/agent/tests.rs)
 - [x] [`shai-core/src/config/agent.rs`](../../shai-core/src/config/agent.rs)
 - [x] [`shai-core/src/config/config.rs`](../../shai-core/src/config/config.rs)
 - [x] [`shai-core/src/config/mod.rs`](../../shai-core/src/config/mod.rs)

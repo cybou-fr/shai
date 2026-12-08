@@ -1,3 +1,158 @@
+//! # Урок 159. Measurement Harness: измерения агентного цикла
+//!
+//! Harness выполняет сценарий из JSON, собирает AgentEvent,
+//! измеряет токены, длительность и результаты инструментов,
+//! проверяет итог командами и выдаёт машиночитаемый отчёт.
+//! Это испытательный стенд реального агента, не безопасная
+//! песочница и не тест отдельной Rust-функции.
+//!
+//! ## Входные и выходные DTO
+//!
+//! Script содержит обязательный goal, необязательные name/category/
+//! difficulty/setup, Vec prompts и verify с serde(default).
+//! VerifyCommand описывает команду и ожидаемый exit code:
+//! None далее становится 0. Deserialize читает конфигурацию,
+//! а Serialize у выходных структур формирует JSON отчёта.
+//! TurnMetrics хранит метрики одного хода, ToolCallMetrics —
+//! длительность и байты вывода до/после compaction.
+//! SessionSummary агрегирует счётчики. Report содержит модель,
+//! сценарий, fixture, ходы, проверки и суммарное время.
+//! Здесь нет отдельного статуса timeout/ошибки каждого хода,
+//! версии схемы отчёта и полной конфигурации эксперимента.
+//!
+//! ## Сбор событий
+//!
+//! MetricsState находится в Arc<std::sync::Mutex<...>>.
+//! Arc разделяет владение, Mutex разрешает изменять счётчики
+//! из обработчика и основного кода. lock().unwrap() может panic
+//! при poison после panic владельца блокировки.
+//! Ветка TokenUsage суммирует input/output/cached u32.
+//! ToolCallCompleted добавляет метрику завершённого вызова,
+//! но отбрасывает result, поэтому число инструментов не равно
+//! числу успешных инструментов. duration.num_milliseconds()
+//! приводится к u64 без проверки отрицательных значений.
+//! Ветка UserInputRequired отвечает Cancel через контроллер.
+//! Блокировка в этих ветках не удерживается через await.
+//! Прочие события выводятся через Debug в stderr и могут
+//! содержать конфиденциальный контекст.
+//!
+//! ## Аргументы и fixture
+//!
+//! parse_args вручную обходит Vec<String>. --clean включает
+//! удаление, --output-dir потребляет следующий аргумент,
+//! остальные записываются как путь сценария. Неизвестные флаги
+//! не отклоняются отдельно, несколько путей заменяют друг друга.
+//! setup_fixture_with_cwd создаёт заданный каталог либо имя
+//! shai-harness-<timestamp> с секундной точностью. Это не TempDir:
+//! каталог может уже существовать.
+//! Command::new("sh").arg("-c") передаёт setup как shell-программу
+//! с добавленным && pwd. Выполнение происходит с полномочиями
+//! процесса и не ограничено каталогом fixture.
+//! Используйте только доверенные сценарии и изолированное
+//! окружение; setup/verify — исполняемая конфигурация.
+//! output() синхронно собирает весь stdout/stderr, тайм-аут
+//! или лимит размера не задан.
+//! Весь stdout.trim() трактуется как путь, хотя setup может
+//! выводить дополнительные строки. Абсолютный путь определяется
+//! по началу '/', а не общим Path::is_absolute.
+//! Нет проверки нахождения полученного CWD внутри fixture.
+//!
+//! main меняет рабочий каталог всего процесса. Если setup нет,
+//! fixture отсутствует и --output-dir не создаёт её сам по себе.
+//! При наличии fixture .gitignore перезаписывается, выполняются
+//! git init, add -A и baseline commit. Ошибки init/add
+//! игнорируются, статус commit лишь выводится.
+//! Путь из setup может указать существующий проект.
+//! inject_context копирует AGENTS.md и SKILL.md из каталога
+//! пакета, определённого env!("CARGO_MANIFEST_DIR") при сборке.
+//! Контекст внедряется после baseline, поэтому может влиять
+//! на итоговое сравнение изменений. Копирование заменяет
+//! существующие файлы с теми же именами.
+//! runtime.log получает tracing debug, результат try_init
+//! игнорируется. Отдельного redaction нет.
+//!
+//! ## Запуск агента и измерение ходов
+//!
+//! session_start использует Instant, фиксируя монотонное время
+//! после подготовки fixture и логирования, перед get_llm.
+//! ShaiConfig::get_llm выбирает настроенную модель и клиент;
+//! реальный запуск может обращаться к API и расходовать токены.
+//! coder создаёт AgentCore, controller управляет им, handler
+//! подключается к событиям, tokio::spawn запускает agent.run.
+//! Sudo(Some(true)) включает режим приложения, не root ОС.
+//! Ошибка включения лишь печатается; стенд не гарантирует
+//! его успешность. Доверенный сценарий и изоляция обязательны.
+//!
+//! HARNESS_TURN_TIMEOUT_MS читается как u64, default 120000.
+//! start_turn записывает Instant, flush_turn через mem::take
+//! переносит Vec tool_calls и обнуляет числовые счётчики,
+//! формирует TurnMetrics и увеличивает номер.
+//! Это снимок накопленных событий, не подтверждение того,
+//! что все события данного хода уже доставлены.
+//! Отображаемый Turn 0 отличается от current_turn=1 в отчёте.
+//! send_user_input ошибки игнорируются, wait_turn Err
+//! печатается как timeout, после чего метрики всё равно
+//! сохраняются и следующий prompt отправляется.
+//! Тайм-аут ожидания сам по себе здесь не подтверждает
+//! отмену работы агента. Поздние события могут попасть
+//! в другой ход или не войти в итоговые turns.
+//! После controller.drop() ожидается handle.await??:
+//! первый ? снимает JoinError, второй — ошибку агента,
+//! успешный AgentResult не проверяется по полю success.
+//! Отдельного дедлайна для всего сценария нет.
+//!
+//! ## Формулы и границы измерения
+//!
+//! total_input/output/cached — суммы событий по сохранённым ходам.
+//! total_tool_calls — число записанных завершённых вызовов.
+//! Суммы original_bytes и compacted_bytes описывают результаты
+//! инструментов, не всю историю и не токены LLM.
+//! cache_hit_rate = cached / input при input > 0, иначе 0.
+//! compaction_ratio = compacted / original при original > 0,
+//! иначе 1.0; reduction = (1 - ratio) * 100 процентов.
+//! Кэшированные токены не обязательно являются дополнительными
+//! к input, а цена зависит от тарифов провайдера.
+//! Отношения не ограничиваются диапазоном 0..1: необычные
+//! события могут дать значение выше 1 или отрицательное reduction.
+//! u32 суммы не используют checked_add.
+//! total_duration_ms заканчивается до verification и записи
+//! отчёта, но включает создание клиента и остановку агента.
+//! Это не чистая latency модели, не полная длительность
+//! benchmark_runner и не измерение setup/verification.
+//!
+//! ## Проверка и артефакты
+//!
+//! run_verification выполняет shell-команды последовательно,
+//! сравнивает status.code() с Some(expected).
+//! При завершении сигналом или ошибке запуска результат
+//! может быть None. stdout/stderr и длительность сохраняются.
+//! Нет лимитов вывода, времени и отдельной изоляции.
+//! В main verification запускается только при Some(fixture_dir):
+//! скрипт без setup не проверяется, даже если verify задан.
+//! Пустой список проверок не означает подтверждённый успех.
+//! Отчёт печатается в stdout между ASCII-маркерами, а диагностика
+//! идёт в stderr. При FAIL код всё равно может вернуть Ok(()).
+//! session_id генерируется из секундного timestamp, не UUID.
+//!
+//! git diff сохраняет изменения отслеживаемых рабочих файлов;
+//! новые untracked файлы и staged-only изменения обычный
+//! git diff не включает. Код проверяет запуск процесса,
+//! но не success его exit status перед записью diff.patch.
+//! session.log содержит цель, метрики, проверки и полный JSON,
+//! включая потенциально чувствительный вывод.
+//! --clean удаляет возвращённый рабочий каталог через
+//! remove_dir_all, игнорируя ошибку. Поскольку принадлежность
+//! каталога fixture не доказана, очистка требует особой осторожности.
+//! Это может затронуть предоставленный пользователем каталог;
+//! тестовый стенд следует запускать только в предназначенной
+//! для него изолированной среде.
+//!
+//! Для корректного сравнения нужно фиксировать конфигурацию,
+//! изолировать сценарии, подтверждать доставку событий,
+//! отдельно измерять setup/agent/verify, учитывать все ошибки
+//! и повторять эксперимент. В этом проходе команды, API,
+//! benchmark и верификация не запускались.
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -102,6 +257,7 @@ struct Report {
 }
 
 /// Shared state for metrics collection
+// Накопленные события текущего хода и уже зафиксированные метрики.
 struct MetricsState {
     current_turn: usize,
     turns: Vec<TurnMetrics>,
@@ -133,6 +289,7 @@ impl AgentEventHandler for MetricsHandler {
                 output_tokens,
                 cached_tokens,
             } => {
+                // Синхронная блокировка для краткого изменения счётчиков.
                 let mut s = self.state.lock().unwrap();
                 s.pending_input_tokens += input_tokens;
                 s.pending_output_tokens += output_tokens;
@@ -229,6 +386,7 @@ fn setup_fixture_with_cwd(
     fs::create_dir_all(&fixture_dir)?;
     eprintln!("░ Fixture: {}", fixture_dir.display());
 
+    // Исполняемый setup доверенного сценария; не граница песочницы.
     let cmd_with_pwd = format!("{} && pwd", setup_cmd);
     let output = Command::new("sh")
         .arg("-c")
@@ -251,6 +409,7 @@ fn setup_fixture_with_cwd(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    // Весь stdout трактуется как путь, не только последняя строка.
     let cwd_str = stdout.trim().to_string();
 
     let working_dir = if cwd_str.starts_with('/') {
@@ -394,6 +553,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     if let Some(ref working_dir) = fixture_dir {
+        // CWD относится ко всему процессу.
         std::env::set_current_dir(working_dir)
             .map_err(|e| format!("Failed to change to fixture dir: {}", e))?;
         eprintln!("░ CWD: {}", std::env::current_dir()?.display());
@@ -457,6 +617,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .try_init();
     }
 
+    // Начало измерения после подготовки fixture, до создания LLM.
     let session_start = Instant::now();
 
     eprintln!("░ Measurement harness");
@@ -512,6 +673,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let state_flush = shared_state.clone();
+    // Снимаем накопленные метрики; нет отдельного барьера доставки событий.
     let flush_turn = |prompt: String| {
         let mut s = state_flush.lock().unwrap();
         let start = s.turn_start.take();
@@ -556,8 +718,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let _ = controller.drop().await;
+    // Два уровня Result; успешный AgentResult далее не проверяется.
     let _ = handle.await??;
 
+    // Верификация и запись отчёта не входят в этот интервал.
     let total_duration_ms = session_start.elapsed().as_millis() as u64;
 
     let turns = shared_state.lock().unwrap().turns.clone();
@@ -594,6 +758,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .map(|p| p.to_string_lossy().to_string());
 
+    // Без setup/fixture команды verify здесь не запускаются.
     let verification_results = if let Some(ref working_dir) = fixture_dir {
         run_verification(&script.verify, working_dir)
     } else {
@@ -712,6 +877,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ref dir) = fixture_dir {
         if clean {
             eprintln!("░ Cleaning fixture: {}", dir.display());
+            // Очистка требует доверенного, предназначенного для теста каталога.
             let _ = fs::remove_dir_all(dir);
         } else {
             eprintln!("░ Fixture kept: {}", dir.display());
