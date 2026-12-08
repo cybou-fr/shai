@@ -1,3 +1,87 @@
+//! # Урок 167. SessionManager: реестр агентов, конкуренция и лимиты
+//!
+//! SessionManagerConfig по умолчанию задаёт Some(100) активных
+//! сессий и ephemeral=false. SessionManager содержит
+//! Arc<tokio::sync::Mutex<HashMap<String, Arc<AgentSession>>>>.
+//! Внешний Arc разделяет владение реестром с cleanup-задачами,
+//! Mutex сериализует доступ к карте, внутренний Arc сохраняет
+//! конкретную сессию при выдаче ссылки вызывающему.
+//! Удаление из HashMap не обязательно уничтожает объект,
+//! пока существуют другие Arc. Лимит считает записи карты,
+//! не обязательно все выполняющиеся задачи и сетевые запросы.
+//!
+//! ## Создание агента
+//!
+//! create_session вызывает асинхронный AgentBuilder::create,
+//! filter исключает имя "default", передавая None для
+//! стандартного профиля. clone сохраняет имя для метаданных.
+//! map_err превращает ошибку в AgentError::ExecutionError.
+//! .sudo() включает прикладной режим разрешений агента;
+//! это не root ОС, но существенная граница безопасности.
+//! Если передана история, with_traces загружает её в builder.
+//! После build получаются controller и broadcast receiver.
+//!
+//! logging_task подписывается через resubscribe и читает
+//! while let Ok(event) = recv().await. Любая ошибка, включая
+//! Lagged, завершает журналирование. agent_task запускает
+//! agent.run().await и затем удаляет запись из реестра.
+//! Обе задачи создаются до вставки AgentSession в HashMap.
+//! При завершении слишком раннего агента или повторном
+//! создании того же ID cleanup требует аккуратной проверки
+//! идентичности объекта; код удаляет по имени, без проверки
+//! поколения сессии.
+//!
+//! Вызов AgentSession::new передаёт logging_task перед agent_task,
+//! тогда как сигнатура принимает agent_task перед logging_task.
+//! Оба имеют JoinHandle<()>, поэтому компилятор не различит их.
+//! Сейчас Drop прерывает оба, но имена полей оказываются
+//! перепутаны; это риск при будущей раздельной обработке.
+//!
+//! ## Поиск и восстановление
+//!
+//! get_session сначала берёт Mutex карты, get находит ID,
+//! clone возвращает Arc. Область фигурных скобок освобождает
+//! guard до файлового чтения и создания нового агента.
+//! При отсутствии записи SessionPersist::load_session читает
+//! историю синхронно внутри async-функции.
+//! Восстановление создаёт агента из переданного agent_name
+//! и сохранённого trace с ephemeral=false, затем вставляет
+//! его в карту. DTO сессии не сохраняет исходный профиль агента.
+//! Параллельные восстановления одного ID могут одновременно
+//! пройти проверку, создать несколько агентов и перезаписать
+//! запись: нет повторной проверки или single-flight.
+//! В этой ветке также не проверяются max_sessions и
+//! ephemeral-only режим. Лимиты create_new_session поэтому
+//! не являются глобальным инвариантом менеджера.
+//! Ошибка чтения, отключённое persistence и неверный ID
+//! сводятся к общему ExecutionError "Session not found".
+//!
+//! ## Создание новой сессии и отмена
+//!
+//! create_new_session проверяет ephemeral-only, затем берёт
+//! Mutex и проверяет contains_key и max_sessions.
+//! Guard удерживается через await create_session.
+//! Это предотвращает гонку между обычными созданиями,
+//! но длительная инициализация LLM/MCP задерживает
+//! остальные операции с картой.
+//! Проверяется только наличие ID в памяти; существование
+//! сохранённого JSON с таким ID отдельно не проверяется.
+//! Нет отдельной проверки допустимого формата ID на этом
+//! уровне. SessionPersist проверяет ID при файловой операции.
+//!
+//! cancel_session ищет объект под lock карты и вызывает
+//! session.cancel().await в теле if let. Временный guard
+//! остаётся на время этой ветки, а cancel дополнительно
+//! ждёт Mutex контроллера. Поэтому запрос отмены может
+//! ожидать завершения активного запроса и блокировать
+//! другие операции реестра. Неизвестный ID возвращает Ok,
+//! не отдельную ошибку. session_count возвращает len карты.
+//! Несмотря на комментарий access control, реестр не связывает
+//! сессию с пользователем или токеном доступа.
+//! Нужны отдельная проверка владельца, квоты восстановления,
+//! ограничение ожидания и согласованный cleanup.
+//! В данном проходе поведение сохранено.
+
 use openai_dive::v1::resources::chat::ChatMessage;
 use shai_core::agent::{Agent, AgentError};
 use std::collections::HashMap;
@@ -64,6 +148,7 @@ impl SessionManager {
         let mut builder = AgentBuilder::create(agent_name.clone().filter(|name| name != "default"))
             .await
             .map_err(|e| AgentError::ExecutionError(format!("Failed to create agent: {}", e)))?
+            // Прикладной sudo не повышает права ОС, но снимает часть проверок агента.
             .sudo();
 
         if let Some(trace) = trace {
@@ -79,6 +164,7 @@ impl SessionManager {
         let mut event_for_logger = event_rx.resubscribe();
         let sid_for_logger = session_id.to_string();
         let logging_task = tokio::spawn(async move {
+            // Любая ошибка recv завершает задачу логирования.
             while let Ok(event) = event_for_logger.recv().await {
                 log_event(&event, &sid_for_logger);
             }
@@ -114,6 +200,7 @@ impl SessionManager {
             session_id.to_string(),
             controller,
             event_rx,
+            // В сигнатуре new первым ожидается agent_task; типы совпадают.
             logging_task,
             agent_task,
             agent_name,
@@ -146,6 +233,7 @@ impl SessionManager {
         }
 
         // Try to load from disk
+        // Восстановление с диска не проходит все проверки create_new_session.
         match SessionPersist::load_session(session_id) {
             Ok(session_data) => {
                 info!(
@@ -197,6 +285,7 @@ impl SessionManager {
             ));
         }
 
+        // Эксклюзивный доступ к реестру.
         let mut sessions = self.sessions.lock().await;
 
         // Check if session already exists
@@ -239,6 +328,7 @@ impl SessionManager {
         http_request_id: &String,
         session_id: &str,
     ) -> Result<(), AgentError> {
+        // Guard карты удерживается при ожидании cancel в теле ветки.
         if let Some(session) = self.sessions.lock().await.get(session_id) {
             session.cancel(http_request_id).await?;
         }

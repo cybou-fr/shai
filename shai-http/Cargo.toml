@@ -1,3 +1,28 @@
+# Урок 161. Cargo.toml: зависимости HTTP-сервера
+#
+# Пакет shai-http использует ядро shai-core и библиотеку
+# shai-llm через локальные path-зависимости workspace.
+# Axum — HTTP-фреймворк: Router сопоставляет метод и путь
+# с обработчиком, extractors извлекают данные запроса,
+# IntoResponse преобразует результат в HTTP-ответ.
+# Tokio предоставляет асинхронный runtime и TCP listener.
+# Tower задаёт интерфейс Service и middleware Layer;
+# tower-http включает CORS и tracing middleware, но
+# включение feature не означает автоматическое применение слоя.
+# tokio-stream с sync предоставляет BroadcastStream для
+# превращения broadcast receiver в Stream.
+# futures добавляет комбинаторы потоков, async-trait
+# позволяет реализовывать асинхронные интерфейсы.
+# Serde и serde_json обеспечивают JSON-контракты API,
+# uuid с v4 — генерацию идентификаторов, chrono — время.
+# openai_dive предоставляет общие DTO, используемые для
+# совместимости с форматом Chat Completions.
+# tracing и tracing-subscriber обеспечивают диагностику.
+# thiserror и anyhow — библиотеки работы с ошибками;
+# наличие зависимости не доказывает её использование.
+# Версии в манифесте не являются точным снимком Cargo.lock.
+# Все зависимости и features сохранены.
+
 [package]
 name = "shai-http"
 version = "0.2.2"

@@ -1,3 +1,59 @@
+//! # Урок 162. Axum: маршрутизация, состояние сервера и TCP
+//!
+//! ServerConfig содержит адрес String и SessionManagerConfig.
+//! new задаёт адрес и default менеджера; consuming builder
+//! with_ephemeral и with_max_sessions принимают mut self,
+//! изменяют поля и возвращают Self для цепочки вызовов.
+//! Option<usize> различает конкретный предел и None
+//! (без заданного ограничения менеджера, не бесконечные ресурсы).
+//! ServerState хранит Arc<SessionManager>. Clone увеличивает
+//! счётчик ссылок, позволяя обработчикам разделять менеджер
+//! без копирования всех сессий.
+//!
+//! ## Router и HTTP-контракты
+//!
+//! start_server создаёт менеджер и строит Router.
+//! .route сопоставляет URI и HTTP-метод с функцией handler:
+//! POST /v1/multimodal — простой потоковый запрос;
+//! POST /v1/multimodal/{session_id} — запрос с ID;
+//! POST /v1/responses — Responses API;
+//! GET /v1/responses/{response_id} — наблюдение/получение;
+//! POST /v1/responses/{response_id}/cancel — отмена;
+//! POST /v1/chat/completions — Chat Completions.
+//! Фигурные скобки в шаблоне Axum обозначают path parameter.
+//! В сообщениях запуска используется историческое обозначение :id,
+//! но фактический шаблон Router содержит фигурные скобки.
+//! Метод HTTP определяет, какой handler будет вызван.
+//! Маршрутизация сама не проверяет право пользователя на сессию.
+//!
+//! with_state передаёт общий ServerState обработчикам.
+//! CorsLayer::permissive() разрешает широкий набор cross-origin
+//! запросов браузера. CORS — браузерная политика, не аутентификация.
+//! В данном Router нет middleware проверки API-ключа, владельца
+//! сессии или TLS. Ограничение доступа может обеспечиваться
+//! внешним прокси, но оно не реализовано здесь.
+//! Менеджер при создании агента включает прикладной sudo,
+//! поэтому открывать этот сервер недоверенной сети без
+//! отдельной авторизации и изоляции инструментов рискованно.
+//!
+//! ## Сетевой запуск
+//!
+//! TcpListener::bind(&config.address).await? привязывает сокет
+//! к адресу и порту. Loopback 127.0.0.1 доступен локально;
+//! привязка ко всем интерфейсам имеет другой профиль риска.
+//! ? распространяет ошибку bind (например, занятый порт).
+//! Адрес в println — исходная конфигурация, не listener.local_addr:
+//! при динамическом порте он не отражает выбранный ОС номер.
+//! AgentConfig::list_agents перечисляет локальные профили;
+//! ошибки и пустой список не выводятся в данном match.
+//! axum::serve(listener, app).await? принимает соединения
+//! и обслуживает запросы. Здесь нет явного graceful shutdown
+//! с ожиданием завершения агентных задач. Надпись Ctrl+C
+//! не реализует специальный обработчик сигнала.
+//! Логи и ANSI-строки относятся к запуску процесса,
+//! а не к JSON HTTP-ответам. Сетевой сервер в этом проходе
+//! не запускался.
+
 use axum::{
     routing::{get, post},
     Router,
@@ -71,6 +127,7 @@ pub async fn start_server(config: ServerConfig) -> Result<(), Box<dyn std::error
         session_manager: Arc::new(session_manager),
     };
 
+    // Маршруты связывают HTTP-метод и URI с обработчиком.
     let app = Router::new()
         // Simple API
         .route(
@@ -96,9 +153,11 @@ pub async fn start_server(config: ServerConfig) -> Result<(), Box<dyn std::error
             "/v1/chat/completions",
             post(apis::openai::handle_chat_completion),
         )
+        // CORS не заменяет аутентификацию и проверку владельца сессии.
         .layer(CorsLayer::permissive())
         .with_state(state);
 
+    // Привязка адреса и порта выполняется асинхронно.
     let listener = tokio::net::TcpListener::bind(&config.address).await?;
 
     // Print server info

@@ -1,3 +1,71 @@
+//! # Урок 164. SSE: из broadcast событий в поток HTTP
+//!
+//! EventFormatter — интерфейс адаптации внутренних AgentEvent
+//! к конкретному формату API. associated type Output обязан
+//! реализовать Serialize + Send. &mut self позволяет хранить
+//! состояние форматтера между событиями. Option<Output>
+//! отличает вывод от сознательной фильтрации события.
+//! event_name имеет default "message", но sse_stream_internal
+//! не вызывает этот метод: Event::default().data(json)
+//! создаёт SSE-событие без явного поля event.
+//! Поэтому наличие метода не означает, что именованные
+//! SSE-события реально передаются этим helper.
+//!
+//! ## Поток как машина состояний
+//!
+//! BroadcastStream оборачивает tokio broadcast Receiver.
+//! У каждого подписчика свой курсор, канал имеет ограниченную
+//! ёмкость; отставший получатель может получить Lagged.
+//! futures::stream::unfold создаёт ленивый Stream из состояния:
+//! (rx, formatter, done, lifecycle).
+//! Замыкание получает прежнее состояние по значению и
+//! возвращает Some((item, next_state)) либо None (конец).
+//! move захватывает session_id, а clone позволяет каждой
+//! async Future владеть своим экземпляром строки.
+//! impl Stream скрывает конкретный тип комбинатора без Box.
+//! F и L должны быть 'static для независимой жизни HTTP body;
+//! это ограничение заимствований, не бесконечное время жизни.
+//! L хранит lifecycle и не обязан предоставлять методы.
+//!
+//! Внутри loop rx.next().await ждёт следующее событие.
+//! Сначала вычисляется terminal, затем форматтер преобразует
+//! событие. Если получен Some, serde_json::to_string создаёт
+//! JSON, Event::data формирует поле data протокола SSE.
+//! Состояние done сохраняется для следующего poll.
+//! При None от форматтера цикл продолжает чтение, кроме
+//! терминального события, которое завершает поток.
+//! При ошибке сериализации выполняется continue, при этом
+//! new_done не сохраняется: терминальное событие может
+//! не привести к завершению потока в этой ветке.
+//! При ошибке BroadcastStream (включая отставание) поток
+//! завершается без структурированного error-события клиенту.
+//! Result<Event, Infallible> означает отсутствие представимой
+//! ошибки в выдаваемом типе, а не отсутствие внутренних ошибок.
+//!
+//! ## Условие завершения
+//!
+//! Completed всегда терминален. StatusChanged в Paused
+//! терминален только при stop_on_pause=true.
+//! Именно так работает is_terminal_event; документация
+//! параметра в трёх местах описывает обратную семантику.
+//! Это существенное расхождение, особенно для многоходовых
+//! persistent-сессий. В учебном проходе оно не исправлено.
+//! Состояние done относится к SSE, не к AgentCore.
+//!
+//! event_to_sse_stream передаёт None::<()>: поток наблюдения
+//! не владеет RequestLifecycle. session_to_sse_stream
+//! разбирает RequestSession, оставляя lifecycle внутри unfold.
+//! _controller не сохраняется в состоянии потока, зато
+//! RequestLifecycle владеет guard контроллера.
+//! При прекращении polling и уничтожении body состояние
+//! будет Drop, что инициирует cleanup. Это RAII, а не гарантия
+//! успешной асинхронной записи или немедленной отмены.
+//! Здесь нет отдельного deadline ожидания событий, механизма
+//! восстановления потерянных сообщений или гарантии доставки
+//! терминального результата. Keep-alive может настраиваться
+//! на уровне handler. SSE и завершение агента следует
+//! анализировать отдельно. Код сохранён, тесты не запускались.
+
 use async_trait::async_trait;
 use axum::response::sse::Event;
 use futures::stream::{Stream, StreamExt};
@@ -38,6 +106,7 @@ where
     F: EventFormatter + 'static,
     L: Send + 'static,
 {
+    // Состояние переносится между вызовами poll вместе с lifecycle.
     futures::stream::unfold(
         (BroadcastStream::new(event_rx), formatter, false, lifecycle),
         move |state| {
@@ -52,6 +121,7 @@ where
                 loop {
                     match rx.next().await {
                         Some(Ok(event)) => {
+                            // Завершение проверяется независимо от фильтрации formatter.
                             let is_terminal = is_terminal_event(&event, stop_on_pause);
                             let formatted = fmt.format_event(event, &session_id).await;
                             let new_done = if is_terminal { true } else { done };
@@ -59,6 +129,7 @@ where
                             if let Some(output) = formatted {
                                 match serde_json::to_string(&output) {
                                     Ok(json) => {
+                                        // event_name() здесь не используется; только поле data.
                                         let sse_event = Event::default().data(json);
                                         return Some((
                                             Ok(sse_event),
@@ -77,6 +148,7 @@ where
                                 continue;
                             }
                         }
+                        // Отставание broadcast-подписчика завершает поток.
                         Some(Err(e)) => {
                             error!("[{}] Error receiving event: {}", session_id, e);
                             return None;
@@ -145,6 +217,7 @@ fn is_terminal_event(event: &AgentEvent, stop_on_pause: bool) -> bool {
         AgentEvent::StatusChanged {
             new_status: PublicAgentState::Paused,
             ..
+        // Фактическое условие: true завершает SSE при Paused.
         } => stop_on_pause,
         _ => false,
     }

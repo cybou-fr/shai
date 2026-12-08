@@ -1,3 +1,58 @@
+//! # Урок 168. AgentSession: эксклюзивный запрос и подписка на события
+//!
+//! RequestSession объединяет AgentController, Receiver<AgentEvent>
+//! и RequestLifecycle. Это контекст одного HTTP-запроса.
+//! AgentSession владеет контроллером внутри Arc<tokio::Mutex>,
+//! broadcast receiver, двумя JoinHandle и метаданными.
+//! ephemeral определяет политику жизненного цикла, но не
+//! гарантирует отсутствие сохранённой истории на диске.
+//! new заменяет отсутствующее имя агента на "default".
+//!
+//! ## Блокировка контроллера
+//!
+//! lock_owned().await принимает Arc<Mutex<T>> и возвращает
+//! OwnedMutexGuard<T>, который сам владеет ссылкой на Mutex.
+//! В отличие от обычного заимствованного MutexGuard, его
+//! можно переместить в RequestLifecycle без lifetime ссылки
+//! на текущий вызов. Пока guard существует, другие запросы
+//! к этой же сессии не получают эксклюзивный доступ.
+//! Это сериализация хода в рамках одной сессии, не глобальная
+//! блокировка всех агентов.
+//!
+//! cancel также получает этот guard перед terminate().await.
+//! Если активный SSE держит RequestLifecycle, отмена ждёт
+//! его освобождения. Это не независимый out-of-band сигнал.
+//! watch возвращает resubscribe без Mutex: подписчик получает
+//! новые события, не полный архив уже отправленных сообщений.
+//!
+//! ## Обработка запроса
+//!
+//! handle_request берёт guard, вызывает wait_turn(None)
+//! и передаёт полную историю через send_trace(trace).
+//! None означает отсутствие явно переданного timeout.
+//! Затем создаёт новый event_rx через resubscribe.
+//! Подписка после отправки trace создаёт окно, в котором
+//! ранние события уже могли быть опубликованы; точный эффект
+//! зависит от обработки команды AgentCore.
+//! controller_guard.clone() клонирует AgentController через
+//! Deref, а не второй эксклюзивный guard.
+//! RequestLifecycle::new получает исходный guard по значению,
+//! поэтому блокировка живёт столько, сколько объект запроса.
+//! При Err до создания lifecycle локальный guard освобождается
+//! через RAII, но отдельный cleanup запроса не запускается.
+//!
+//! ## Уничтожение
+//!
+//! Drop для AgentSession вызывает abort() двух задач.
+//! Abort запрашивает отмену Tokio Future, не синхронно ждёт
+//! результат и не гарантирует остановку любых внешних
+//! процессов или уже запущенной блокирующей операции.
+//! Корректный shutdown требует самостоятельного протокола.
+//! Сверьте порядок аргументов new с manager.rs: оба JoinHandle
+//! имеют одинаковый тип, поэтому их перестановка компилируется.
+//! Этот файл не реализует аутентификацию ID.
+//! Исходный код сохранён.
+
 use crate::session::logger::colored_session_id;
 use openai_dive::v1::resources::chat::ChatMessage;
 use shai_core::agent::{AgentController, AgentError, AgentEvent};
@@ -56,6 +111,7 @@ impl AgentSession {
 
     /// Terminate a session
     pub async fn cancel(&self, http_request_id: &String) -> Result<(), AgentError> {
+        // Отмена ждёт тот же эксклюзивный guard, что и обычный запрос.
         let ctrl = self.controller.clone().lock_owned().await;
         info!(
             "[{}] - {} cancelling session",
@@ -86,10 +142,13 @@ impl AgentSession {
             colored_session_id(&self.session_id)
         );
 
+        // Передаём историю до подписки нового HTTP-получателя.
         controller_guard.send_trace(trace).await?;
 
+        // Новая подписка видит будущие события, не полный архив.
         let event_rx = self.event_rx.resubscribe();
         let controller = controller_guard.clone();
+        // Перемещаем guard в объект жизненного цикла запроса.
         let lifecycle = RequestLifecycle::new(
             self.ephemeral,
             controller_guard,
@@ -111,6 +170,7 @@ impl AgentSession {
 
 impl Drop for AgentSession {
     fn drop(&mut self) {
+        // Запрашиваем отмену задач без ожидания их завершения.
         self.agent_task.abort();
         self.logging_task.abort();
     }

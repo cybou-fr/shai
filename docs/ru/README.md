@@ -264,6 +264,21 @@ limitations under the License.
 
 Практика: отделить события от их терминального представления, сравнить stderr и stdout, проследить тестовый Brain и cancellation через controller. Рассчитать cache_hit_rate и compaction_ratio по синтетическим данным, отличать неуспешную верификацию от отсутствующего отчёта и определить границы измеряемого интервала. Разобрать риски исполняемых benchmark-сценариев и вывода OAuth-токена. Все Rust-файлы и Cargo.toml shai-core прошли первый учебный проход. Исходная логика сохранена. Сборка, тесты, benchmark и OAuth не запускались.
 
+## Часть XXI. HTTP-сервер, SSE и жизненный цикл сессий
+
+161. [Cargo.toml: зависимости HTTP-сервера](../../shai-http/Cargo.toml).
+162. [Axum: Router, TCP и middleware](../../shai-http/src/http.rs).
+163. [HTTP-ошибки и JSON extractor](../../shai-http/src/error.rs).
+164. [SSE: broadcast, unfold и завершение потока](../../shai-http/src/streaming.rs).
+165. [Семейства серверных API](../../shai-http/src/apis/mod.rs).
+166. [Границы серверных сессий](../../shai-http/src/session/mod.rs).
+167. [SessionManager: реестр, лимиты и гонки](../../shai-http/src/session/manager.rs).
+168. [AgentSession: guard запроса и подписка](../../shai-http/src/session/session.rs).
+169. [RequestLifecycle: RAII и асинхронная очистка](../../shai-http/src/session/lifecycle.rs).
+170. [Серверные логи и ANSI](../../shai-http/src/session/logger.rs).
+
+Практика: проследить HTTP-запрос от Router до AgentSession, объяснить разницу между Arc и Mutex, OwnedMutexGuard и клонированием контроллера. Нарисовать состояние unfold, проверить фактическую семантику stop_on_pause, сравнить завершение SSE и завершение агента. Разобрать гонки восстановления, ограничения реестра, CORS и аутентификацию, прикладной sudo и сохранение истории ephemeral-сессии. Все изменения только учебные; сервер, сборка и тесты не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -279,7 +294,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 157. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 166. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -455,8 +470,8 @@ limitations under the License.
 - [x] [`shai-core/src/tools/todo/tests.rs`](../../shai-core/src/tools/todo/tests.rs)
 - [x] [`shai-core/src/tools/todo/todo.rs`](../../shai-core/src/tools/todo/todo.rs)
 - [x] [`shai-core/src/tools/types.rs`](../../shai-core/src/tools/types.rs)
-- [ ] [`shai-http/Cargo.toml`](../../shai-http/Cargo.toml)
-- [ ] [`shai-http/src/apis/mod.rs`](../../shai-http/src/apis/mod.rs)
+- [x] [`shai-http/Cargo.toml`](../../shai-http/Cargo.toml)
+- [x] [`shai-http/src/apis/mod.rs`](../../shai-http/src/apis/mod.rs)
 - [ ] [`shai-http/src/apis/openai/completion/formatter.rs`](../../shai-http/src/apis/openai/completion/formatter.rs)
 - [ ] [`shai-http/src/apis/openai/completion/handler.rs`](../../shai-http/src/apis/openai/completion/handler.rs)
 - [ ] [`shai-http/src/apis/openai/completion/mod.rs`](../../shai-http/src/apis/openai/completion/mod.rs)
@@ -469,15 +484,15 @@ limitations under the License.
 - [ ] [`shai-http/src/apis/simple/handler.rs`](../../shai-http/src/apis/simple/handler.rs)
 - [ ] [`shai-http/src/apis/simple/mod.rs`](../../shai-http/src/apis/simple/mod.rs)
 - [ ] [`shai-http/src/apis/simple/types.rs`](../../shai-http/src/apis/simple/types.rs)
-- [ ] [`shai-http/src/error.rs`](../../shai-http/src/error.rs)
-- [ ] [`shai-http/src/http.rs`](../../shai-http/src/http.rs)
+- [x] [`shai-http/src/error.rs`](../../shai-http/src/error.rs)
+- [x] [`shai-http/src/http.rs`](../../shai-http/src/http.rs)
 - [x] [`shai-http/src/lib.rs`](../../shai-http/src/lib.rs)
-- [ ] [`shai-http/src/session/lifecycle.rs`](../../shai-http/src/session/lifecycle.rs)
-- [ ] [`shai-http/src/session/logger.rs`](../../shai-http/src/session/logger.rs)
-- [ ] [`shai-http/src/session/manager.rs`](../../shai-http/src/session/manager.rs)
-- [ ] [`shai-http/src/session/mod.rs`](../../shai-http/src/session/mod.rs)
-- [ ] [`shai-http/src/session/session.rs`](../../shai-http/src/session/session.rs)
-- [ ] [`shai-http/src/streaming.rs`](../../shai-http/src/streaming.rs)
+- [x] [`shai-http/src/session/lifecycle.rs`](../../shai-http/src/session/lifecycle.rs)
+- [x] [`shai-http/src/session/logger.rs`](../../shai-http/src/session/logger.rs)
+- [x] [`shai-http/src/session/manager.rs`](../../shai-http/src/session/manager.rs)
+- [x] [`shai-http/src/session/mod.rs`](../../shai-http/src/session/mod.rs)
+- [x] [`shai-http/src/session/session.rs`](../../shai-http/src/session/session.rs)
+- [x] [`shai-http/src/streaming.rs`](../../shai-http/src/streaming.rs)
 - [x] [`shai-llm/Cargo.toml`](../../shai-llm/Cargo.toml)
 - [x] [`shai-llm/src/chat.rs`](../../shai-llm/src/chat.rs)
 - [x] [`shai-llm/src/client.rs`](../../shai-llm/src/client.rs)
