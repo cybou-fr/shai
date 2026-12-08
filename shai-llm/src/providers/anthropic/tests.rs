@@ -1,3 +1,45 @@
+//! # Урок 131. Локальные тесты преобразования формата Anthropic
+//!
+//! Внешний файл содержит внутренний модуль #[cfg(test)].
+//! setup_provider требует ANTHROPIC_API_KEY через from_env().expect().
+//! При отсутствии настройки тест падает, хотя сами сценарии
+//! не вызывают chat и не отправляют запросы провайдеру.
+//! default_model использует жёстко заданный каталог текущего
+//! адаптера. Для чистых unit-тестов конвертации было бы
+//! достаточно синтетического ключа и фиксированного model id.
+//!
+//! #[tokio::test] позволяет ожидать default_model().await.
+//! Builder создаёт типизированный запрос, затем вызывается
+//! convert_to_anthropic_format. Это преобразование данных,
+//! не фактическое исполнение действий.
+//!
+//! Первый тест проверяет, что System извлекается в верхнее
+//! поле system, а messages содержит только User.
+//! Второй проверяет наличие двух объединённых инструкций,
+//! но не точный разделитель или порядок. Третий проверяет
+//! отсутствие system, когда System-сообщений не было.
+//! get("system").is_none() отличается от проверки JSON null:
+//! get возвращает Option, а индексирование отсутствующего
+//! ключа у Value может дать Null.
+//!
+//! Тест tool_result строит историю User -> Assistant с ToolCall
+//! -> Tool. function.arguments хранит сериализованный JSON,
+//! а ToolCall.id связывает вызов с результатом.
+//! r#type позволяет назвать поле зарезервированным словом Rust.
+//! После конвертации проверяются роли, блок tool_use,
+//! его id/name и блок tool_result с tool_use_id.
+//! Значения путей и сообщений — существующая тестовая fixture:
+//! никакой файл в этом тесте не создаётся и не читается.
+//! Проверки не утверждают содержимое input аргументов целиком,
+//! не охватывают ошибки JSON, несколько параллельных вызовов,
+//! Developer, изображения и параметры генерации.
+//!
+//! Тесты используют unwrap после ожидания подходящего JSON;
+//! panic при несовпадении формы считается неуспехом теста.
+//! Они проверяют только исходящее преобразование, не полный
+//! ответ, SSE, сеть или реальные возможности моделей.
+//! В этом учебном проходе тесты не запускались.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8,6 +50,7 @@ mod tests {
     };
     use serde_json::json;
 
+    // Требование реального env-ключа здесь избыточно для чистой конвертации.
     fn setup_provider() -> AnthropicProvider {
         // Assume ANTHROPIC_API_KEY exists in environment
         AnthropicProvider::from_env().expect("ANTHROPIC_API_KEY must be set for tests")
@@ -34,6 +77,7 @@ mod tests {
             .build()
             .unwrap();
 
+        // Проверяем JSON, не отправляя его модели.
         let anthropic_format = provider.convert_to_anthropic_format(&request);
 
         // Check that system message is extracted to top-level system parameter
@@ -116,6 +160,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Синтетическая история связывает вызов и результат по id.
     async fn test_tool_result_conversion() {
         let provider = setup_provider();
         let default_model = provider.default_model().await.unwrap();

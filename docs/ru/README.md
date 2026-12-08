@@ -206,6 +206,16 @@ limitations under the License.
 
 Практика: сравнить конструкторы и переменные окружения, общий SDK и ChatClient с JSON hooks; проследить преобразование max_completion_tokens и tool_choice, отличить каталог моделей от фактических возможностей. Проверить, какие метаданные теряются при переходе от нативного DTO к Model. Отдельно изучить ошибки потока, доверенность endpoint и различие между mock-тестом и реальным запуском модели. Все исходные адреса, настройки и исполняемая логика сохранены. Сборка, тесты и обращения к провайдерам не выполнялись.
 
+## Часть XVI. Anthropic и тестирование провайдеров
+
+128. [Anthropic: структура нативного адаптера](../../shai-llm/src/providers/anthropic/mod.rs).
+129. [Типизированные события SSE и delta](../../shai-llm/src/providers/anthropic/api.rs).
+130. [Messages API: конвертация запросов, ответов и потоков](../../shai-llm/src/providers/anthropic/anthropic.rs).
+131. [Локальные тесты преобразования формата](../../shai-llm/src/providers/anthropic/tests.rs).
+132. [Общие тесты провайдеров, macro_rules! и contract testing](../../shai-llm/src/providers/tests.rs).
+
+Практика: проследить преобразование System/User/Assistant/Tool в Messages API, затем text/tool_use обратно в общий ответ. Нарисовать состояние SSE-парсера для события, разделённого между двумя сетевыми блоками; отличить partial_json от полного объекта аргументов. Сравнить mock, диагностический и реальный интеграционный тест, рассчитать число функций, созданных макросом. Каталог shai-llm/src/providers/ полностью прошёл первый учебный проход. Исходная логика, настройки и тестовые данные сохранены. Сборка и тесты не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -221,7 +231,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 125. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 130. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -433,10 +443,10 @@ limitations under the License.
 - [x] [`shai-llm/src/lib.rs`](../../shai-llm/src/lib.rs)
 - [x] [`shai-llm/src/logging.rs`](../../shai-llm/src/logging.rs)
 - [x] [`shai-llm/src/provider.rs`](../../shai-llm/src/provider.rs)
-- [ ] [`shai-llm/src/providers/anthropic/anthropic.rs`](../../shai-llm/src/providers/anthropic/anthropic.rs)
-- [ ] [`shai-llm/src/providers/anthropic/api.rs`](../../shai-llm/src/providers/anthropic/api.rs)
-- [ ] [`shai-llm/src/providers/anthropic/mod.rs`](../../shai-llm/src/providers/anthropic/mod.rs)
-- [ ] [`shai-llm/src/providers/anthropic/tests.rs`](../../shai-llm/src/providers/anthropic/tests.rs)
+- [x] [`shai-llm/src/providers/anthropic/anthropic.rs`](../../shai-llm/src/providers/anthropic/anthropic.rs)
+- [x] [`shai-llm/src/providers/anthropic/api.rs`](../../shai-llm/src/providers/anthropic/api.rs)
+- [x] [`shai-llm/src/providers/anthropic/mod.rs`](../../shai-llm/src/providers/anthropic/mod.rs)
+- [x] [`shai-llm/src/providers/anthropic/tests.rs`](../../shai-llm/src/providers/anthropic/tests.rs)
 - [x] [`shai-llm/src/providers/mistral.rs`](../../shai-llm/src/providers/mistral.rs)
 - [x] [`shai-llm/src/providers/mod.rs`](../../shai-llm/src/providers/mod.rs)
 - [x] [`shai-llm/src/providers/models.rs`](../../shai-llm/src/providers/models.rs)
@@ -447,7 +457,7 @@ limitations under the License.
 - [x] [`shai-llm/src/providers/openrouter/mod.rs`](../../shai-llm/src/providers/openrouter/mod.rs)
 - [x] [`shai-llm/src/providers/openrouter/openrouter.rs`](../../shai-llm/src/providers/openrouter/openrouter.rs)
 - [x] [`shai-llm/src/providers/ovhcloud.rs`](../../shai-llm/src/providers/ovhcloud.rs)
-- [ ] [`shai-llm/src/providers/tests.rs`](../../shai-llm/src/providers/tests.rs)
+- [x] [`shai-llm/src/providers/tests.rs`](../../shai-llm/src/providers/tests.rs)
 - [ ] [`shai-llm/src/tool/call.rs`](../../shai-llm/src/tool/call.rs)
 - [ ] [`shai-llm/src/tool/call_fc_auto.rs`](../../shai-llm/src/tool/call_fc_auto.rs)
 - [ ] [`shai-llm/src/tool/call_fc_required.rs`](../../shai-llm/src/tool/call_fc_required.rs)

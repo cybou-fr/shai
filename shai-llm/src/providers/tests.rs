@@ -1,3 +1,102 @@
+//! # Урок 132. Общая тестовая инфраструктура LLM-провайдеров
+//!
+//! Этот модуль повторно использует тестовые сценарии для семи
+//! реализаций LlmProvider. Box<dyn LlmProvider> позволяет
+//! передавать любой конкретный адаптер без generic-параметра.
+//! В отличие от LlmClient, тесты вызывают provider.chat напрямую:
+//! retry и нормализация reasoning верхнего фасада в таком пути
+//! не проверяются. Некоторые сценарии требуют реальной сети,
+//! ключей и доступных моделей; запуск может расходовать токены.
+//!
+//! ## Проверка function calling и типов JSON
+//!
+//! test_provider_function_calling_boolean_params выбирает
+//! default_model, строит схему read_file с path: string,
+//! необязательными integer и boolean show_line_numbers.
+//! JSON true и строка "true" — разные типы данных.
+//! serde не обязан автоматически приводить строку к bool.
+//! required содержит только path, поэтому отсутствие
+//! show_line_numbers разрешено самой схемой.
+//! ToolChoice::Auto оставляет выбор модели; текст "MUST"
+//! не является строгой гарантией вызова инструмента.
+//!
+//! После chat проверяется первый choice и Assistant с tool_calls.
+//! Для вызова read_file arguments разбирается в serde_json::Value,
+//! затем match различает Bool, String и прочие типы.
+//! Локальный TestParams демонстрирует строгую десериализацию bool.
+//! Неверный тип, отсутствующий параметр, ошибочный JSON и даже
+//! ошибка API только печатаются, не вызывая assert или panic.
+//! Это диагностический сценарий, а не строгий regression test.
+//! Сам read_file не исполняется и файл не открывается.
+//!
+//! ## Базовые сценарии
+//!
+//! test_provider_basic_functionality проверяет непустое name.
+//! models_endpoint утверждает object="list", но не требует
+//! непустого каталога. У Anthropic это вообще локальный список,
+//! не сетевой endpoint. chat_completion проверяет непустой
+//! choices; если первый ответ Assistant Text, проверяет
+//! непустой текст. Другие формы ответа только печатаются.
+//! Точная фраза, запрошенная промптом, не проверяется.
+//! Успешный HTTP/JSON-ответ не равен выполнению задачи.
+//!
+//! chat_stream получает Stream через provider.chat_stream,
+//! while let Some(chunk_result) читает элементы до конца.
+//! match выбирает Assistant или Untagged delta с Text.
+//! Вертикальная черта | объединяет два шаблона.
+//! push_str накапливает фрагменты в String, chunk_count
+//! считает только непустые текстовые chunks.
+//! Ограничение >50 применяется к этому счётчику, поэтому
+//! не ограничивает поток пустых или иных событий и не задаёт
+//! тайм-аут. Пустой успешный поток допустим тестом.
+//! Ошибка элемента вызывает panic. Корректность итогового
+//! текста, finish_reason, usage и streaming tool calls
+//! не проверяется строго.
+//!
+//! ## Фабрика и генерация тестов
+//!
+//! create_provider_from_env сопоставляет имя провайдера
+//! и вызывает его from_env. map преобразует конкретный тип
+//! в Box<dyn LlmProvider> через явное приведение.
+//! Это локальная фабрика тестов, не LlmClient::create_provider.
+//!
+//! macro_rules! register_providers_for_testing принимает
+//! список ident. Повторение $(...)* генерирует пять функций
+//! на каждого провайдера. paste::paste! склеивает части имени
+//! в новый Rust-идентификатор вида test_openai_chat_stream.
+//! stringify! превращает ident в строку на этапе компиляции.
+//! #[tokio::test] создаёт асинхронный test harness.
+//! Семь провайдеров дают 35 тестовых функций этим макросом.
+//! Если from_env возвращает None, ветка else печатает Skipping,
+//! но тест формально завершён без ошибки. Это не специальный
+//! статус ignored и не доказательство успешного API-вызова.
+//! Поэтому число passed в отчёте нельзя интерпретировать
+//! как число реально протестированных провайдеров.
+//!
+//! ## Дополнительные интеграционные сценарии
+//!
+//! Anthropic hardcoded models проверяет непустой статический
+//! каталог и наличие id с "claude"; реальная доступность
+//! моделей из него не следует.
+//! Anthropic tool call conversation и OpenAI multi-turn
+//! создают заранее подготовленные сообщения Assistant/Tool.
+//! tool_call_id связывает синтетические результаты с вызовами.
+//! Схемы write_file/read_file объявлены модели, но нет
+//! локального исполнительного слоя: сообщения о создании
+//! и чтении файла — fixture, не реальные файловые операции.
+//! После отправки проверяется отсутствие ошибки API;
+//! содержимое и форма ответа в основном печатаются.
+//! Нет строгой проверки того, что модель использовала
+//! результаты предыдущих инструментов или сделала верный вывод.
+//!
+//! Для воспроизводимого тестирования полезны отдельные уровни:
+//! unit-тесты преобразований, локальные mock HTTP/SSE,
+//! contract tests схемы/типов, интеграция с реальным API
+//! и независимые end-to-end тесты исполнения инструментов.
+//! Логи тестов могут содержать запросы и ответы, поэтому
+//! используйте синтетические данные и защищайте конфигурацию.
+//! В текущем проходе тесты и обращения к LLM не выполнялись.
+
 use crate::provider::{LlmError, LlmProvider};
 use futures::StreamExt;
 use openai_dive::v1::resources::{
@@ -11,6 +110,7 @@ use openai_dive::v1::resources::{
 use serde_json::json;
 
 /// Test function calling with boolean parameters to detect model-specific JSON issues
+// Диагностический тест типов аргументов, без исполнения инструмента.
 pub async fn test_provider_function_calling_boolean_params(provider: Box<dyn LlmProvider>) {
     let model_id = match provider.default_model().await {
         Ok(m) => m,
@@ -68,6 +168,7 @@ pub async fn test_provider_function_calling_boolean_params(provider: Box<dyn Llm
         .build()
         .expect("Failed to build ChatCompletionParameters");
 
+    // Прямой вызов провайдера обходит retry и нормализацию LlmClient.
     let result = provider.chat(request).await;
 
     match result {
@@ -101,6 +202,7 @@ pub async fn test_provider_function_calling_boolean_params(provider: Box<dyn Llm
                                                     b
                                                 );
                                             }
+                                            // JSON-строка не является булевым значением.
                                             serde_json::Value::String(s) => {
                                                 println!("⚠️  {} generated string boolean: '{}' (this will cause deserialization errors!)", provider.name(), s);
 
@@ -231,6 +333,7 @@ pub async fn test_provider_chat_completion(provider: Box<dyn LlmProvider>) {
     }
 }
 
+// Проверяем чтение потока через общий интерфейс.
 pub async fn test_provider_chat_stream(provider: Box<dyn LlmProvider>) {
     let model_id = provider.default_model().await;
     let model_id = match model_id {
@@ -260,6 +363,7 @@ pub async fn test_provider_chat_stream(provider: Box<dyn LlmProvider>) {
             let mut chunk_count = 0;
             let mut total_content = String::new();
 
+            // Каждый элемент потока может быть отдельным Result.
             while let Some(chunk_result) = stream.next().await {
                 match chunk_result {
                     Ok(chunk) => {
@@ -283,6 +387,7 @@ pub async fn test_provider_chat_stream(provider: Box<dyn LlmProvider>) {
                         }
 
                         // Limit test to prevent infinite loops
+                        // Ограничены текстовые chunks, а не все события и не время.
                         if chunk_count > 50 {
                             break;
                         }
@@ -331,6 +436,7 @@ pub fn create_provider_from_env(provider_name: &str) -> Option<Box<dyn LlmProvid
 }
 
 /// Macro to generate tests for all providers
+// Генерируем однотипные функции тестов на этапе компиляции.
 macro_rules! register_providers_for_testing {
     ($($provider_name:ident),*) => {
         paste::paste! {
@@ -385,6 +491,7 @@ macro_rules! register_providers_for_testing {
 }
 
 // Register all providers for testing
+// Семь адаптеров по пять сценариев: 35 функций.
 register_providers_for_testing!(
     openai,
     anthropic,
@@ -430,6 +537,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    // Проверяем приём синтетической истории tool_use/tool_result.
     async fn test_anthropic_tool_call_conversation() {
         if let Some(provider) = create_provider_from_env("anthropic") {
             let model_id = match provider.default_model().await {
@@ -521,6 +629,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    // Файловые результаты в истории являются fixture, а не выполненными действиями.
     async fn test_openai_multi_turn_tool_conversation() {
         if let Some(provider) = create_provider_from_env("openai") {
             let model_id = match provider.default_model().await {
