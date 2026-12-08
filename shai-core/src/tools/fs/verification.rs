@@ -1,3 +1,76 @@
+//! # Урок 59. Автоматическая проверка изменений: процессы и диагностика
+//!
+//! VerificationConfig задаёт enabled, timeout_secs и команды по языкам.
+//! Этот модуль не компилирует код сам: он запускает внешние проверяющие
+//! программы. Наличие диагностики не обязательно означает ошибку,
+//! поскольку успешный процесс тоже может печатать сообщения.
+//!
+//! language_for_extension использует match с альтернативами через |.
+//! Option<&'static str> возвращает имя известного языка либо None.
+//! language_for_file связывает Path::extension, to_str и функцию
+//! отображения через and_then. Это отдельная карта от Tree-sitter:
+//! наборы поддерживаемых языков не обязаны совпадать.
+//!
+//! ## Запуск одной команды
+//!
+//! run_command получает &[String], label, рабочий каталог и секунды.
+//! args[0] — программа, &args[1..] — срез остальных аргументов.
+//! Вызов предполагает непустой список; run_verification проверяет
+//! его перед передачей. Command::new и args передают аргументы
+//! непосредственно, без автоматического shell-разбора всей строки.
+//! Однако доверие к настроенной программе и аргументам всё равно важно:
+//! команда может выполнять побочные действия с правами процесса.
+//! current_dir задаёт каталог запуска, а не песочницу.
+//!
+//! timeout(..., cmd.output()).await возвращает вложенный Result:
+//! внешний описывает истечение времени, внутренний — запуск и ожидание
+//! процесса. Ok(Ok(output)) содержит stdout/stderr и статус завершения.
+//! from_utf8_lossy преобразует байты в текст, объединение потоков
+//! не сохраняет их исходный временной порядок. Ненулевой код всегда
+//! создаёт диагностику, даже если вывода нет. Нулевой код с непустым
+//! выводом тоже создаёт диагностику.
+//! Ok(Err(e)) журналирует проблему запуска и возвращает None:
+//! отсутствие диагностики не доказывает, что проверка была выполнена.
+//! На ветви timeout возвращается сообщение, но код не задаёт kill_on_drop
+//! и не выполняет явную очистку группы процессов, как BashTool.
+//! Ограничение ожидания не гарантирует остановку дочернего процесса.
+//! cmd.output собирает вывод в память; явного лимита байтов здесь нет.
+//!
+//! ## Выбор команд для пакета файлов
+//!
+//! run_verification рано возвращает None при disabled или пустом входе.
+//! HashSet собирает уникальные языки; порядок его обхода не фиксирован.
+//! Для каждого языка get ищет настроенную команду; let Some(...) else
+//! пропускает отсутствующую запись. Пустая команда также пропускается.
+//!
+//! Если аргумент точно равен {files}, команда запускается отдельно
+//! для каждого файла данного языка. filter оставляет подходящие пути,
+//! take ограничивает число запусков десятью. flat_map преобразует
+//! каждый аргумент в итератор (здесь Vec с одним элементом),
+//! а collect собирает новый Vec аргументов. Подстановка работает
+//! для целого аргумента, не произвольной части строки.
+//! Список файлов сам по себе не дедуплицируется.
+//! При превышении лимита добавляется сообщение о непроверенных файлах.
+//! Без placeholder команда запускается один раз для языка, что подходит
+//! для проверки проекта целиком. Запуски последовательны; timeout
+//! относится к каждому запуску, не ко всему пакету.
+//!
+//! ## Интерпретация результата
+//!
+//! None может означать чистый результат, отключение, отсутствие
+//! подходящих команд или проблему запуска. Some(String) может
+//! содержать обычный вывод, ненулевой статус, тайм-аут либо уведомление
+//! о непроверенных файлах. Тип не разделяет эти состояния.
+//! Для строгой проверки полезно моделировать результат каждого запуска
+//! явным enum и проверять, что все необходимые проверки завершены.
+//! Данный проход только документирует существующую реализацию.
+//!
+//! Тесты используют временные файлы и системные команды; они проверяют
+//! код выхода без вывода, чистый результат, подстановку по одному файлу,
+//! фильтрацию языка, команду без placeholder и отключённую проверку.
+//! Отдельных тестов ошибки запуска, тайм-аута и предельного вывода
+//! в этом модуле нет.
+
 use crate::config::agent::VerificationConfig;
 use std::path::Path;
 use std::time::Duration;
@@ -5,12 +78,14 @@ use tokio::process::Command;
 use tracing::warn;
 
 /// Placeholder in configured commands, replaced with each edited file.
+// Специальный аргумент конфигурации, не шаблон shell.
 const FILES_PLACEHOLDER: &str = "{files}";
 
 /// Cap on per-file verification runs for a single language.
 const MAX_FILES_PER_LANGUAGE: usize = 10;
 
 /// Maps file extensions to language identifiers used in `VerificationConfig.commands`.
+// Чистое отображение расширения на идентификатор языка.
 fn language_for_extension(ext: &str) -> Option<&'static str> {
     match ext {
         "rs" => Some("rust"),
@@ -45,7 +120,9 @@ async fn run_command(
     working_dir: &Option<String>,
     timeout_secs: u64,
 ) -> Option<String> {
+    // Выбор программы: вызывающая функция обеспечивает непустой список.
     let mut cmd = Command::new(&args[0]);
+    // Передаём остальные аргументы без автоматического shell-разбора.
     cmd.args(&args[1..]);
 
     if let Some(dir) = working_dir {
@@ -55,6 +132,7 @@ async fn run_command(
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
+    // Внешний Result относится к таймеру, внутренний — к процессу.
     match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
         Ok(Ok(output)) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -79,10 +157,12 @@ async fn run_command(
                 None
             }
         }
+        // Проблема запуска логируется, но не представляется диагностикой результата.
         Ok(Err(e)) => {
             warn!("Verification command '{}' failed: {}", args.join(" "), e);
             None
         }
+        // Истечение ожидания не равнозначно гарантированному завершению процесса.
         Err(_) => {
             warn!(
                 "Verification command '{}' timed out after {}s",
@@ -117,6 +197,7 @@ pub async fn run_verification(
     }
 
     // Collect unique languages from file extensions
+    // Дедуплицируем языки, а не отдельные файловые пути.
     let mut languages = std::collections::HashSet::new();
     for file_path in edited_files {
         if let Some(lang) = language_for_file(file_path) {
@@ -131,6 +212,7 @@ pub async fn run_verification(
     let mut diagnostics = Vec::new();
 
     for lang in &languages {
+        // let-else пропускает язык без настроенной команды.
         let Some(command) = config.commands.get(*lang) else {
             continue;
         };
@@ -139,14 +221,17 @@ pub async fn run_verification(
         }
 
         if command.iter().any(|arg| arg == FILES_PLACEHOLDER) {
+            // Заимствованные пути только для текущего языка.
             let lang_files: Vec<&String> = edited_files
                 .iter()
                 .filter(|f| language_for_file(f) == Some(*lang))
                 .collect();
 
+            // Ограничиваем число запусков на язык.
             for file in lang_files.iter().take(MAX_FILES_PER_LANGUAGE) {
                 let args: Vec<String> = command
                     .iter()
+                    // Подставляем путь как отдельный аргумент программы.
                     .flat_map(|arg| {
                         if arg == FILES_PLACEHOLDER {
                             vec![file.to_string()]
@@ -177,6 +262,7 @@ pub async fn run_verification(
         }
     }
 
+    // None объединяет несколько исходов, не только успешную проверку.
     if diagnostics.is_empty() {
         None
     } else {

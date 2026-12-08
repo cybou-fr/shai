@@ -1,3 +1,41 @@
+//! # Урок 57. Реестр подсветки и статическое время жизни
+//!
+//! HighlightRegistry хранит HashMap расширений в HighlightEntry.
+//! Каждая запись содержит Language, текст запроса подсветки и имя языка.
+//! Это отдельная задача от TagsConfiguration: tags выделяют символы,
+//! а highlights классифицируют участки синтаксиса для оформления.
+//!
+//! Language — дескриптор грамматики Tree-sitter. Запрос подсветки
+//! содержит шаблоны узлов и именованные captures, например keyword,
+//! string, function. Реестр хранит исходный текст запроса,
+//! а компиляция Query происходит позже в highlight.rs.
+//! Result конструктора соответствует общему интерфейсу инициализации,
+//! но в данном теле нет fallible вызова Query::new.
+//!
+//! macro_rules! register повторяет одинаковую вставку для языков.
+//! $language:expr — параметр-выражение; .into() преобразует константу
+//! грамматики. Разные имена HIGHLIGHT_QUERY и HIGHLIGHTS_QUERY
+//! определены соответствующими внешними crate, а не разными
+//! механизмами подсветки в самом SHAI.
+//!
+//! &Language и &HighlightEntry заимствуют объекты реестра;
+//! их срок жизни связан с заимствованием self. &'static str
+//! у highlights_query и language_name означает, что исходные
+//! строковые данные доступны независимо от срока жизни записи.
+//! Это не требование держать весь реестр в памяти до завершения процесса.
+//! Геттеры сохраняют приватность полей.
+//!
+//! entry_for_path использует расширение и ? над Option, возвращая
+//! None при отсутствии поддерживаемого расширения.
+//! is_supported проверяет только ключ карты, не возможность успешно
+//! разобрать конкретный текст. Для tsx используется та же грамматика,
+//! что и ts; смешанный синтаксис следует проверять отдельно.
+//! Регистр расширения не нормализуется.
+//!
+//! Тесты проверяют карту и геттеры, а не успешную компиляцию всех
+//! запросов подсветки. Фактический parser/query pipeline —
+//! в tools/highlight.rs.
+
 use std::collections::HashMap;
 use std::path::Path;
 use tree_sitter::Language;
@@ -6,10 +44,12 @@ use tree_sitter::Language;
 ///
 /// Stores the `Language` and highlights query string needed to perform
 /// syntax highlighting via tree-sitter's `Query` API.
+// Храним грамматики и текст запросов, а не готовые раскрашенные строки.
 pub struct HighlightRegistry {
     configs: HashMap<&'static str, HighlightEntry>,
 }
 
+// Поля закрыты, доступ через геттеры ниже.
 pub struct HighlightEntry {
     language: Language,
     highlights_query: &'static str,
@@ -21,6 +61,7 @@ impl HighlightRegistry {
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let mut configs = HashMap::new();
 
+        // Шаблон вставки для нескольких расширений.
         macro_rules! register {
             ($ext:expr, $lang_name:expr, $language:expr, $query:expr) => {
                 configs.insert(
@@ -153,6 +194,7 @@ impl HighlightRegistry {
     }
 
     /// Get the highlight entry for a given file path extension.
+    // Option<&HighlightEntry> заимствует запись из реестра.
     pub fn entry_for_path(&self, path: &str) -> Option<&HighlightEntry> {
         let ext = Path::new(path).extension().and_then(|e| e.to_str())?;
         self.configs.get(ext)
@@ -174,6 +216,7 @@ impl HighlightEntry {
     }
 
     /// Get the highlights query string.
+    // Ссылка на статический литерал переживает заимствование self.
     pub fn highlights_query(&self) -> &'static str {
         self.highlights_query
     }

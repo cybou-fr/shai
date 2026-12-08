@@ -87,6 +87,18 @@ limitations under the License.
 
 Практика: на временном дереве файлов сопоставить обычную замену и замену по хешу, проверить preview, сравнить diff с фактическим содержимым. Затем проследить regex-поиск и рекурсивное перечисление. Различать предварительную валидацию и атомарную запись, ограничения вывода и ограничения ресурсов, текстовые Unix-права и фактическую авторизацию. Наблюдения о расхождениях контракта с реализацией требуют отдельных тестов; исполняемый код сохранён.
 
+## Часть VII. Tree-sitter, подсветка и верификация
+
+54. [Структурный анализ: CST, AST и семантика](../../shai-core/src/tools/fs/symbol/mod.rs).
+55. [Реестр языковых грамматик и запросы tags](../../shai-core/src/tools/fs/symbol/registry.rs).
+56. [Извлечение символов, UTF-8 и координаты](../../shai-core/src/tools/fs/symbol/outline.rs).
+57. [Реестр подсветки и lifetime](../../shai-core/src/tools/fs/symbol/highlight_registry.rs).
+58. [Подсветка: Parser, QueryCursor, ANSI](../../shai-core/src/tools/highlight.rs).
+59. [Проверка изменений внешними командами](../../shai-core/src/tools/fs/verification.rs).
+60. [Интеграционные тесты файловых инструментов](../../shai-core/src/tools/fs/tests.rs).
+
+Практика: сравнить полный Read с outline одного учебного Rust-файла, проследить грамматику, query и захваты, затем сопоставить байтовые координаты с номерами строк. Различать CST и семантический анализ компилятора. Изучить автоматическую проверку изменений и причины, по которым отсутствие диагностик не равно доказанному успешному запуску. Отдельно рассмотреть интеграционные тесты и границы их покрытия.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -102,7 +114,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 52. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 59. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -242,17 +254,17 @@ limitations under the License.
 - [x] [`shai-core/src/tools/fs/read/read.rs`](../../shai-core/src/tools/fs/read/read.rs)
 - [x] [`shai-core/src/tools/fs/read/structs.rs`](../../shai-core/src/tools/fs/read/structs.rs)
 - [x] [`shai-core/src/tools/fs/read/tests.rs`](../../shai-core/src/tools/fs/read/tests.rs)
-- [ ] [`shai-core/src/tools/fs/symbol/highlight_registry.rs`](../../shai-core/src/tools/fs/symbol/highlight_registry.rs)
-- [ ] [`shai-core/src/tools/fs/symbol/mod.rs`](../../shai-core/src/tools/fs/symbol/mod.rs)
-- [ ] [`shai-core/src/tools/fs/symbol/outline.rs`](../../shai-core/src/tools/fs/symbol/outline.rs)
-- [ ] [`shai-core/src/tools/fs/symbol/registry.rs`](../../shai-core/src/tools/fs/symbol/registry.rs)
-- [ ] [`shai-core/src/tools/fs/tests.rs`](../../shai-core/src/tools/fs/tests.rs)
-- [ ] [`shai-core/src/tools/fs/verification.rs`](../../shai-core/src/tools/fs/verification.rs)
+- [x] [`shai-core/src/tools/fs/symbol/highlight_registry.rs`](../../shai-core/src/tools/fs/symbol/highlight_registry.rs)
+- [x] [`shai-core/src/tools/fs/symbol/mod.rs`](../../shai-core/src/tools/fs/symbol/mod.rs)
+- [x] [`shai-core/src/tools/fs/symbol/outline.rs`](../../shai-core/src/tools/fs/symbol/outline.rs)
+- [x] [`shai-core/src/tools/fs/symbol/registry.rs`](../../shai-core/src/tools/fs/symbol/registry.rs)
+- [x] [`shai-core/src/tools/fs/tests.rs`](../../shai-core/src/tools/fs/tests.rs)
+- [x] [`shai-core/src/tools/fs/verification.rs`](../../shai-core/src/tools/fs/verification.rs)
 - [x] [`shai-core/src/tools/fs/write/mod.rs`](../../shai-core/src/tools/fs/write/mod.rs)
 - [x] [`shai-core/src/tools/fs/write/structs.rs`](../../shai-core/src/tools/fs/write/structs.rs)
 - [x] [`shai-core/src/tools/fs/write/tests.rs`](../../shai-core/src/tools/fs/write/tests.rs)
 - [x] [`shai-core/src/tools/fs/write/write.rs`](../../shai-core/src/tools/fs/write/write.rs)
-- [ ] [`shai-core/src/tools/highlight.rs`](../../shai-core/src/tools/highlight.rs)
+- [x] [`shai-core/src/tools/highlight.rs`](../../shai-core/src/tools/highlight.rs)
 - [ ] [`shai-core/src/tools/mcp/mcp.rs`](../../shai-core/src/tools/mcp/mcp.rs)
 - [ ] [`shai-core/src/tools/mcp/mcp_config.rs`](../../shai-core/src/tools/mcp/mcp_config.rs)
 - [ ] [`shai-core/src/tools/mcp/mcp_http.rs`](../../shai-core/src/tools/mcp/mcp_http.rs)

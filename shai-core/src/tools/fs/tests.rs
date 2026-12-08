@@ -1,4 +1,49 @@
+//! # Урок 60. Интеграционные тесты файловой подсистемы
+//!
+//! Интеграционный сценарий проверяет взаимодействие нескольких
+//! инструментов, в отличие от unit-теста отдельного алгоритма.
+//! Файл включён только в тестовой конфигурации. #[tokio::test]
+//! создаёт runtime для async-функций. tempdir() создаёт временный
+//! каталог и возвращает владеющий guard, который очищает его при Drop.
+//! unwrap здесь превращает ошибку подготовки в провал теста.
+//!
+//! Один Arc<FsOperationLog> передаётся WriteTool, ReadTool и EditTool.
+//! clone() увеличивает число владельцев общего журнала, а не создаёт
+//! независимую историю. Поэтому успешное чтение может удовлетворить
+//! локальному требованию read-before-edit в другом инструменте.
+//! Ls и Find не получают журнал в конструкторе в этих сценариях.
+//!
+//! Первый тест проверяет цепочку ls → write → ls → read → edit → read.
+//! Два EditOperation применяются последовательно к одному файлу.
+//! Второе чтение проверяет, что изменения наблюдаемы после записи.
+//! if let извлекает output из Success; предшествующий is_success
+//! подтверждает ожидаемый вариант. Проверки contains ищут подстроки,
+//! но не доказывают побайтовое равенство файла.
+//!
+//! Второй тест фиксирует требование предыдущего чтения: сначала
+//! создаёт файлы, затем пытается редактировать первый без чтения,
+//! проверяет отказ, читает и повторяет правку. let _ отбрасывает
+//! результаты некоторых подготовительных операций; более строгий
+//! тест отдельно проверял бы их успешность и причину отказа.
+//!
+//! Третий тест строит несколько файлов из кортежей (имя, содержимое).
+//! Сырые строки r#"..."# удобны для JSON с кавычками. for по &files
+//! заимствует элементы; .to_string() создаёт владеющие значения
+//! для параметров инструментов. Поиск ограничен расширением json,
+//! затем выполняются чтение и правка JSON и Python-текста.
+//! Проверяется статус поиска, но не точное множество найденных записей.
+//! Последнее чтение проверяет обновлённый текст, а журнал — наличие
+//! операций и прочитанных путей. Текстовая замена JSON не равна
+//! структурному редактированию через парсер JSON.
+//!
+//! Важная граница тестирования: прямые вызовы Tool::execute проверяют
+//! реализации инструментов и общий журнал, но не проходят весь
+//! AgentCore, интерактивную авторизацию и вызов LLM.
+//! Для полного end-to-end сценария потребовались бы отдельные тесты.
+//! Сборка и эти тесты в данном проходе не запускались.
+
 #[cfg(test)]
+// Сценарии взаимодействия нескольких файловых инструментов.
 mod integration_tests {
     use crate::tools::fs::{
         edit::structs::{EditOperation, EditToolParams, FileEdit},
@@ -18,6 +63,7 @@ mod integration_tests {
         let temp_dir = tempdir().unwrap();
         let temp_path = temp_dir.path();
 
+        // Один журнал используется всеми инструментами данного теста.
         let fs_log = Arc::new(FsOperationLog::new());
 
         let ls_tool = LsTool::new();
@@ -95,6 +141,7 @@ mod integration_tests {
             assert!(output.contains("This is a test file."));
         }
 
+        // Предыдущее чтение заполнило журнал, поэтому проверка правки проходит.
         // 5. Edit the file (should work since we read it)
         let edit_result = edit_tool
             .execute(
@@ -147,6 +194,7 @@ mod integration_tests {
 
     /// Test 2: Edit validation - files must be read before editing
     #[tokio::test]
+    // Отдельно проверяем отказ до чтения и успех после чтения.
     async fn test_edit_requires_read_first() {
         let temp_dir = tempdir().unwrap();
         let temp_path = temp_dir.path();
@@ -241,6 +289,7 @@ mod integration_tests {
 
     /// Test 3: Complex multi-file operations with find tool
     #[tokio::test]
+    // Сценарий с несколькими форматами данных и совместной историей.
     async fn test_complex_multi_file_operations() {
         let temp_dir = tempdir().unwrap();
         let temp_path = temp_dir.path();
@@ -251,6 +300,7 @@ mod integration_tests {
         let read_tool = ReadTool::new(fs_log.clone());
         let edit_tool = EditTool::new(fs_log.clone());
 
+        // Кортежи задают имена и содержимое тестовых файлов.
         let files = vec![
             ("config.json", r#"{"name": "test", "version": "1.0"}"#),
             ("readme.txt", "This is a readme file\nWith multiple lines"),
@@ -405,6 +455,7 @@ mod integration_tests {
             assert!(output.contains("Hello, World from Python!"));
         }
 
+        // Проверяем взаимодействие через общий журнал, а не только вывод.
         // Verify operation log tracked everything
         let operations = fs_log.get_all_operations().await;
         assert!(operations.len() >= 8);
