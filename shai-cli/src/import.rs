@@ -1,3 +1,61 @@
+//! # Урок 185. Импорт инструкций: Path, Option и файловые операции
+//!
+//! ImportSource — enum из Claude и Cursor. label возвращает
+//! &'static str, поскольку названия — строковые литералы.
+//! &Path — заимствованный путь, PathBuf — владеющее значение.
+//! join создаёт новый путь, не меняя base.
+//! detect_claude сначала ищет CLAUDE.md в корне, затем
+//! .claude/CLAUDE.md. detect_cursor аналогично проверяет
+//! .cursorrules и .cursor/rules как один файл.
+//! Каталог .cursor/rules с несколькими файлами не обходится.
+//! Функции проверяют is_file и read_to_string, возвращают
+//! первый успешно прочитанный источник каждого семейства.
+//! Ошибки чтения подавляются, включая невалидный UTF-8.
+//! is_file и обычное чтение могут следовать symlink.
+//! Нет рекурсивного поиска, лимита размера и проверки происхождения.
+//! detect_importable собирает до двух кортежей (source,path,content).
+//!
+//! ## Объединение
+//!
+//! import_to_agents_md сначала обнаруживает источники,
+//! при пустом списке возвращает Err(String).
+//! При !overwrite и существующем AGENTS.md пытается сохранить
+//! его текст; если read_to_string не удаётся, ошибка
+//! игнорируется и combined остаётся пустым.
+//! Поэтому режим append не гарантирует сохранение прежних
+//! данных при ошибке чтения. Если контент пуст, создаётся
+//! заголовок AGENTS.md и поясняющая строка.
+//! push_str добавляет заголовок каждого источника, путь
+//! через display и исходный текст, push — один char LF.
+//! Это текстовая конкатенация, а не парсер правил Claude/Cursor.
+//! Не проверяются дубли, противоречия и повторный импорт:
+//! повторный вызов может увеличивать файл одинаковыми блоками.
+//! Вставленный путь может раскрывать локальные метаданные.
+//! Импортированные инструкции не становятся доверенными
+//! автоматически; их следует проверять перед использованием
+//! агентом, в особенности если исходник из чужого проекта.
+//!
+//! fs::write создаёт или перезаписывает файл целиком.
+//! Отдельного временного файла, atomic rename, backup и проверки
+//! конкурентных изменений здесь нет. Успех возвращает путь
+//! и число источников, а не количество правил.
+//! Ошибки записи адаптируются в String через map_err.
+//! В отличие от append(true), append реализован через чтение
+//! старого текста и формирование нового полного файла.
+//!
+//! ## Тесты
+//!
+//! TempDir управляет временным каталогом через RAII.
+//! use super::* импортирует доступные элементы родителя.
+//! Тесты проверяют четыре пути обнаружения, два источника,
+//! отсутствие файлов, создание, append и overwrite AGENTS.md.
+//! assert_eq! сравнивает значения, matches! проверяет вариант.
+//! Некоторые проверки используют contains, не полное равенство
+//! байтов. Не проверяются ошибка чтения существующего файла,
+//! symlink, повторный импорт, большие файлы и конфликт записи.
+//! Тестовые инструкции не исполняются агентом.
+//! В этом проходе тесты и импорт не запускались.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -84,6 +142,7 @@ pub fn detect_importable(base: &Path) -> Vec<(ImportSource, PathBuf, String)> {
 /// content is appended. Returns the path to the AGENTS.md file and the
 /// number of sources imported.
 pub fn import_to_agents_md(base_dir: &Path, overwrite: bool) -> Result<(PathBuf, usize), String> {
+    // До двух источников, без рекурсивного поиска правил.
     let sources = detect_importable(base_dir);
 
     if sources.is_empty() {
@@ -95,6 +154,7 @@ pub fn import_to_agents_md(base_dir: &Path, overwrite: bool) -> Result<(PathBuf,
 
     // If not overwriting and AGENTS.md exists, preserve existing content
     if !overwrite && agents_path.exists() {
+        // Ошибка чтения старого файла подавляется даже в append-режиме.
         if let Ok(existing) = fs::read_to_string(&agents_path) {
             combined = existing;
             if !combined.ends_with('\n') {
@@ -121,6 +181,7 @@ pub fn import_to_agents_md(base_dir: &Path, overwrite: bool) -> Result<(PathBuf,
         combined.push('\n');
     }
 
+    // Записываем весь текст; это не атомарная замена и не append syscall.
     fs::write(&agents_path, &combined).map_err(|e| format!("Failed to write AGENTS.md: {}", e))?;
 
     Ok((agents_path, sources.len()))

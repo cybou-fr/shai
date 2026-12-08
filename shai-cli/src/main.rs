@@ -1,6 +1,160 @@
 #![allow(clippy::module_inception)]
 // async_trait-generated futures trip double_must_use on methods returning Result
 #![allow(clippy::double_must_use)]
+//! # Урок 184. Точка входа SHAI: Clap, режимы запуска и управление терминалом
+//!
+//! main.rs — корень бинарного crate. В отличие от lib.rs,
+//! здесь находится точка входа приложения. Внутренние атрибуты
+//! #![allow(...)] отключают два lint Clippy для всего crate,
+//! но не меняют алгоритм. mod объявляет дочерние модули;
+//! #[cfg(unix)] исключает fc, shell и связанные импорты
+//! на других платформах ещё при компиляции.
+//! Это отличается от if cfg!(unix), где обе ветки должны
+//! оставаться корректным Rust-кодом для целевой платформы.
+//!
+//! ## Clap: декларативная грамматика команд
+//!
+//! derive Parser читает аргументы в Cli; derive Subcommand
+//! описывает варианты Commands и ListTarget.
+//! Option<Commands> означает отсутствие обязательной подкоманды.
+//! bool-флаг по умолчанию false, Option<T> позволяет отличать
+//! неуказанное значение от указанного.
+//! #[arg(short, long)] создаёт короткую и длинную форму,
+//! global=true у trace допускает использование с подкомандами,
+//! но это не гарантирует, что каждая ветка его применяет.
+//! restore использует num_args=0..=1 и default_missing_value:
+//! None — флаг отсутствует; Some("@picker") — флаг без ID;
+//! Some(id) — явный идентификатор. Sentinel — служебное значение,
+//! а не типизированный отдельный вариант enum.
+//! trailing_var_arg и allow_hyphen_values помогают передавать
+//! аргументы shell hook, включая похожие на флаги строки.
+//! hide=true скрывает внутренние команды из справки,
+//! но не ограничивает право их вызвать.
+//! u16 у port ограничивает числовой диапазон 0..65535,
+//! а не подтверждает доступность порта.
+//! Unix-команды On/Off/Status/Precmd/Postcmd условно компилируются.
+//!
+//! ## Инициализация и диспетчеризация
+//!
+//! #[tokio::main] создаёт async runtime, Cli::parse читает
+//! CLI, затем default_config вызывается до match команд.
+//! Следовательно, даже list/version и shell hooks могут
+//! инициализировать конфигурацию и обратиться к сети,
+//! если локальный config отсутствует.
+//! default_config сначала пробует ShaiConfig::load.
+//! При ошибке нового существующего файла выводит warning,
+//! но не перезаписывает его. При отсутствии нового файла
+//! выбирает указанный URL либо адрес upstream main.
+//! URL разбирается через parse, pull_from_url загружает JSON,
+//! при ошибке используется ShaiConfig::default.
+//! save выполняется best-effort: результат игнорируется.
+//! Нет закрепления версии удалённой конфигурации, проверки
+//! подписи или отдельного запроса согласия на её загрузку.
+//! Это потенциальная граница доверия: профиль содержит
+//! endpoint, настройки окружения и MCP-конфигурации.
+//!
+//! match cli.command выбирает одну ветку. Agent без имени
+//! открывает picker, list перечисляет профили, имя запускает TUI.
+//! Session latest читает отсортированные SessionPersist записи,
+//! а без ID открывает picker. ListTarget разделяет агенты,
+//! сессии и skills. Import делегирует отдельному модулю.
+//! Serve запускает HTTP-сервер.
+//!
+//! ## Ветвь без подкоманды
+//!
+//! IsTerminal проверяет, связан ли stdin с терминалом.
+//! Если нет, read_to_string синхронно читает до EOF, trim
+//! удаляет внешние пробелы, filter отбрасывает пустую строку.
+//! Весь поток накапливается в памяти; отдельного лимита нет.
+//! Чтение выполняется до обработки --list-tools и --version,
+//! поэтому эти флаги тоже могут ждать EOF.
+//! При --prompt создаётся Vec из prompt и, если есть, stdin.
+//! handle_fix превращает каждую строку в User-сообщение.
+//! Если есть только stdin, --interactive открывает TUI
+//! с начальным prompt, иначе выбирается headless.
+//! Без ввода открывается TUI; bare --restore открывает picker,
+//! а --latest выбирает первую сохранённую сессию.
+//! В headless-ветках bare --restore отклоняется сообщением,
+//! но явный --restore <id> и --latest не передаются handle_fix.
+//! В результате заявленные варианты восстановления не работают
+//! в этих путях. --prompt также имеет приоритет над interactive.
+//! Ошибки handle_fix подавляются через let _ = ..., а main
+//! возвращает Ok, что затрудняет надёжную автоматизацию.
+//!
+//! ## TUI и конфигурация
+//!
+//! handle_main создаёт App и опционально задаёт initial_modal.
+//! handle_main_with_prompt устанавливает initial_prompt.
+//! Ошибки app.run выводятся в stderr, но функции возвращают Ok.
+//! handle_config запускает AppAuth, затем показывает курсор
+//! и отключает raw mode. Эти операции best-effort.
+//! Встроенный /auth использует другой жизненный цикл терминала.
+//! show_version использует env! с переменными Cargo,
+//! подставляемыми во время компиляции, не runtime env::var.
+//!
+//! ## Unix: PTY и shell hooks
+//!
+//! run_pty проверяет SHAI_SESSION_ID, создаёт менеджер PTY,
+//! выбирает shell и запускает сессию. Переменная окружения —
+//! признак режима, не проверка существования процесса.
+//! kill_pty использует unsafe libc::getppid и kill(SIGHUP).
+//! Системный вызов не проверяет в этой функции, действительно
+//! ли родитель является ожидаемым PTY-менеджером; результат
+//! kill игнорируется. exit(0) завершает процесс без обычного
+//! раскручивания всех локальных RAII-ресурсов.
+//! pty_status также проверяет лишь наличие переменной.
+//! handle_precmd/postcmd сообщают серверу историю команды;
+//! результаты IPC в этих выражениях не распространяются.
+//! join(" ") восстанавливает текст аргументов, но не гарантирует
+//! точное исходное shell quoting.
+//!
+//! ## Помощь при ошибке команды
+//!
+//! Postcmd пропускает exit code 0 и >=128. Для остальных
+//! получает до 50 последних команд через локальный клиент,
+//! формирует User с экспортом истории и выбирает LLM.
+//! История и вывод терминала могут содержать конфиденциальные
+//! данные; передача модели требует соответствующей политики.
+//! Raw mode меняет способ обработки клавиш терминалом.
+//! tokio::spawn выполняет clifix, tokio::select! ждёт
+//! его завершение, событие клавиатуры или тик interval.
+//! Esc запрашивает abort задачи; это не подтверждает отмену
+//! уже принятого внешним провайдером HTTP-запроса.
+//! Тик обновляет spinner по индексу modulo длины массива.
+//! Ошибка JoinHandle через unwrap может вызвать panic.
+//! При закрытии EventStream ветка next может постоянно
+//! возвращать None; явной обработки закрытия нет.
+//! Raw mode отключается в обычных ветках, но не охраняется
+//! единым RAII guard на случай panic/ранней ошибки.
+//!
+//! При успешном clifix выводится пояснение и предложенная команда.
+//! Пользователь выбирает Enter для запуска или Esc/Ctrl+C
+//! для отказа. Команда запускается через sh -c с окружением
+//! процесса; это исполнение с полномочиями пользователя,
+//! не sandbox. Не следует подтверждать команду без проверки.
+//! Успешная команда добавляется в shell history.
+//! Cursor позиционируется по len() строки: это байты UTF-8,
+//! не ширина терминального текста; cast u16 тоже не проверяется.
+//! Синхронное event::read и cmd.status могут блокировать поток.
+//!
+//! ## HTTP и списки
+//!
+//! handle_serve формирует host:port и ServerConfig.
+//! _agent пока не применяется. with_max_sessions(None)
+//! перезаписывает default Some(100) менеджера, то есть
+//! без CLI-флага предел становится не заданным.
+//! По умолчанию bind loopback, но внешний адрес требует
+//! отдельной аутентификации и изоляции серверных tools.
+//! tracing init глобален, без обработки повторной регистрации.
+//! Списки профилей/сессий/skills печатают результаты чтения,
+//! а ошибки часто только выводятся. list_sessions режет ID
+//! по первым восьми байтам; для корректного ASCII id безопасно,
+//! но повреждённый или вручную изменённый DTO может содержать
+//! Unicode и вызвать panic на границе символа.
+//! list_agents рассчитывает ширину по байтам, а не колонкам.
+//! В данном проходе поведение и настройки не изменены;
+//! CLI, сеть, shell hooks и тесты не запускались.
+
 use clap::{Parser, Subcommand};
 use crossterm::{
     cursor,
@@ -189,7 +343,9 @@ enum ListTarget {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Clap формирует типизированные аргументы до выбора режима.
     let cli = Cli::parse();
+    // Инициализация выполняется даже перед командами list/version.
     default_config(cli.default_shai_config_url).await;
 
     match cli.command {
@@ -273,6 +429,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => {
             // Check for stdin input
+            // Читаем неинтерактивный stdin до EOF, до проверки флагов списка.
             let stdin_input = if !io::stdin().is_terminal() {
                 let mut buffer = String::new();
                 io::stdin().read_to_string(&mut buffer)?;
@@ -306,6 +463,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(ref stdin_content) = stdin_input {
                     messages.push(stdin_content.clone());
                 }
+                // Ошибка headless-пути здесь не влияет на Result main.
                 let _ = handle_fix(
                     messages,
                     cli.tools,
@@ -407,6 +565,7 @@ async fn default_config(default_config_url: Option<String>) {
         ShaiConfig::default()
     };
 
+    // Сохранение best-effort: результат не проверяется.
     let _ = config.save();
 }
 
@@ -502,6 +661,7 @@ fn kill_pty() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    // Unix FFI: PID родителя не проверяется на принадлежность SHAI.
     let ppid = unsafe { libc::getppid() };
     unsafe {
         libc::kill(ppid, libc::SIGHUP);
@@ -576,6 +736,7 @@ pub async fn handle_postcmd(
                 let mut clifix_task =
                     tokio::spawn(async move { clifix(Arc::new(llm), model, trace).await });
 
+                // Одновременно ожидаем LLM-задачу, клавиатуру и тик spinner.
                 let result = loop {
                     tokio::select! {
                         result = &mut clifix_task => {
@@ -628,6 +789,7 @@ pub async fn handle_postcmd(
                                     io::stdout().execute(cursor::MoveToColumn(0)).unwrap();
                                     println!();
 
+                                    // Исполняем предложенный текст только после Enter, с правами процесса.
                                     let mut cmd = Command::new("sh");
                                     cmd.arg("-c").arg(&res.fixed_cli);
                                     cmd.envs(env::vars());
@@ -703,6 +865,7 @@ async fn handle_serve(
     let addr = format!("{}:{}", host, port);
     let config = shai_http::ServerConfig::new(addr)
         .with_ephemeral(ephemeral)
+        // None из CLI заменяет default Some(100) менеджера.
         .with_max_sessions(max_sessions);
 
     shai_http::start_server(config).await?;

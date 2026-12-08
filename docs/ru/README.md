@@ -296,6 +296,17 @@ limitations under the License.
 
 Практика: сравнить Chat Completions, Simple API и Responses по входным DTO, идентификаторам, потоковым событиям и терминальным состояниям. Проследить утрату типов аргументов при переходе к HashMap<String,String>, различить поле JSON type и SSE event, проверить обработку Paused и первый AgentEvent. Разделить отражённые параметры запроса, реальную конфигурацию агента и синтетические usage. Изучить ограничения store, GET и cancel. Все 22 Rust-файла и Cargo.toml shai-http прошли первый учебный проход. Исходная логика сохранена. Сборка, тесты и сервер не запускались.
 
+## Часть XXIII. CLI, headless-режим и импорт инструкций
+
+183. [Cargo.toml: исполняемый пакет и терминальный стек](../../shai-cli/Cargo.toml).
+184. [main.rs: Clap, режимы CLI и точка входа](../../shai-cli/src/main.rs).
+185. [Импорт инструкций в AGENTS.md](../../shai-cli/src/import.rs).
+186. [Headless: структура модулей](../../shai-cli/src/headless/mod.rs).
+187. [AppHeadless: запуск агента и выходные данные](../../shai-cli/src/headless/app.rs).
+188. [ToolConfig: выбор инструментов и parsing](../../shai-cli/src/headless/tools.rs).
+
+Практика: проследить выбор ветки Cli::parse для подкоманды, --prompt, piped stdin и TUI; различить compile-time cfg и runtime выбор. Объяснить приоритет --tools/--remove, разницу между полным набором и allowlist, между stdout/stderr и exit code. Разобрать конфигурацию из сети, импорт инструкций, raw mode и подтверждение предложенной команды. Исходная логика сохранена. Сборка, тесты, сеть и команды не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -311,22 +322,22 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 178. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 183. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
-- [ ] [`shai-cli/Cargo.toml`](../../shai-cli/Cargo.toml)
+- [x] [`shai-cli/Cargo.toml`](../../shai-cli/Cargo.toml)
 - [ ] [`shai-cli/src/fc/client.rs`](../../shai-cli/src/fc/client.rs)
 - [ ] [`shai-cli/src/fc/history.rs`](../../shai-cli/src/fc/history.rs)
 - [ ] [`shai-cli/src/fc/mod.rs`](../../shai-cli/src/fc/mod.rs)
 - [ ] [`shai-cli/src/fc/protocol.rs`](../../shai-cli/src/fc/protocol.rs)
 - [ ] [`shai-cli/src/fc/server.rs`](../../shai-cli/src/fc/server.rs)
 - [ ] [`shai-cli/src/fc/tests.rs`](../../shai-cli/src/fc/tests.rs)
-- [ ] [`shai-cli/src/headless/app.rs`](../../shai-cli/src/headless/app.rs)
-- [ ] [`shai-cli/src/headless/mod.rs`](../../shai-cli/src/headless/mod.rs)
-- [ ] [`shai-cli/src/headless/tools.rs`](../../shai-cli/src/headless/tools.rs)
-- [ ] [`shai-cli/src/import.rs`](../../shai-cli/src/import.rs)
-- [ ] [`shai-cli/src/main.rs`](../../shai-cli/src/main.rs)
+- [x] [`shai-cli/src/headless/app.rs`](../../shai-cli/src/headless/app.rs)
+- [x] [`shai-cli/src/headless/mod.rs`](../../shai-cli/src/headless/mod.rs)
+- [x] [`shai-cli/src/headless/tools.rs`](../../shai-cli/src/headless/tools.rs)
+- [x] [`shai-cli/src/import.rs`](../../shai-cli/src/import.rs)
+- [x] [`shai-cli/src/main.rs`](../../shai-cli/src/main.rs)
 - [ ] [`shai-cli/src/shell/mod.rs`](../../shai-cli/src/shell/mod.rs)
 - [ ] [`shai-cli/src/shell/pty.rs`](../../shai-cli/src/shell/pty.rs)
 - [ ] [`shai-cli/src/shell/rc.rs`](../../shai-cli/src/shell/rc.rs)
