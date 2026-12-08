@@ -1,3 +1,73 @@
+//! # Урок 139. Тестирование Structured Output и границы контракта
+//!
+//! Файл содержит условный модуль cfg(test). ReadParams и
+//! WriteParams — простые тестовые DTO, которые derive JsonSchema
+//! превращает в описание допустимых аргументов.
+//! ReadTool и WriteTool реализуют только ToolDescription.
+//! Они не открывают и не изменяют файлы.
+//! create_test_tools возвращает Vec<Arc<dyn ToolDescription>>,
+//! создавая две разнородные реализации за общим trait object.
+//!
+//! parameters_schema вызывает schema_for! для DTO, затем
+//! serde_json::to_value. unwrap_or_default при ошибке
+//! возвращает default Value (Null), а не типизированную ошибку.
+//! Тестовый код таким образом может скрыть сбой генерации схемы.
+//!
+//! create_llm_client сначала проверяет заданную env_var,
+//! затем выбирает конкретную фабрику через match.
+//! Если переменной нет или имя не поддержано, получается None.
+//! В частности, макрос ниже регистрирует OVHcloud, но match
+//! не содержит ovhcloud, а env_var для него указан MISTRAL_API_KEY.
+//! Поэтому эти два сценария фактически не создают OVH-клиент.
+//! Ollama проверяется через OLLAMA_BASE_URL, хотя адаптер
+//! может выбираться и одним OLLAMA_API_KEY.
+//!
+//! ## Два сценария
+//!
+//! test_no_tool_call просит текст без инструментов.
+//! Запрос создаётся непосредственно builder.with_structured_output,
+//! затем вызывается LlmClient::chat, а не chat_with_tools_so.
+//! Поэтому тесты проверяют получение и разбор JSON,
+//! но не production-преобразование в ChatMessage, генерацию ID,
+//! передачу документации или fallback.
+//! Проверяется непустой content и отсутствие tools либо пустой список.
+//!
+//! test_must_use_read_tool требует read_file.
+//! После разбора AssistantResponse утверждается непустой content,
+//! наличие списка инструментов и хотя бы одного имени read_file.
+//! Путь example.txt и типы параметров не проверяются.
+//! Файл не читается. Даже корректное имя не доказывает
+//! соответствие аргументов схеме или успех исполнения.
+//!
+//! В обеих функциях assertions находятся внутри двух if let:
+//! первый choice должен существовать, а сообщение — быть
+//! Assistant с текстом. Если форма не совпадает, функция
+//! может завершиться без проверки. unwrap запроса, ответа
+//! и разбора JSON вызывает panic при ошибке, но пустой choices
+//! не обрабатывается как явный провал.
+//! Отсутствие конфигурации печатает Skipping и выполняет return;
+//! test harness не отличает это от успешно выполненного теста.
+//!
+//! ## Макрос
+//!
+//! generate_structured_output_tests принимает список троек:
+//! идентификатор провайдера, выражение модели и env_var.
+//! macro_rules! повторяет шаблон для каждой записи,
+//! paste::paste! формирует имена функций, stringify! —
+//! текстовое имя провайдера. Два сценария для пяти записей
+//! дают десять тестовых функций.
+//! Идентификаторы моделей зафиксированы в исходнике, поэтому
+//! доступность этих моделей не гарантирована.
+//! Anthropic-адаптер не переносит response_format, хотя его
+//! сценарии включены в этот набор. Это отдельное ограничение
+//! совместимости, а не гарантированная ошибка каждого ответа.
+//!
+//! Полезно отдельно проверять JSON Schema локально, ошибки
+//! пустого ответа, неизвестные инструменты, параметры неверного
+//! типа и конвертацию tool calls. Реальные тесты провайдеров
+//! требуют настройки и могут расходовать токены.
+//! В текущем проходе тесты и API-запросы не выполнялись.
+
 #[cfg(test)]
 mod structured_output_integration_tests {
     use crate::tool::{AssistantResponse, StructuredOutputBuilder};
@@ -61,10 +131,12 @@ mod structured_output_integration_tests {
         }
     }
 
+    // Описания не содержат реализации чтения или записи.
     fn create_test_tools() -> Vec<Arc<dyn ToolDescription>> {
         vec![Arc::new(ReadTool), Arc::new(WriteTool)]
     }
 
+    // Фабрика не содержит ветки ovhcloud, несмотря на регистрацию тестов.
     fn create_llm_client(provider: &str, env_var: &str) -> Option<LlmClient> {
         if std::env::var(env_var).is_err() {
             return None;
@@ -104,8 +176,10 @@ mod structured_output_integration_tests {
             .build()
             .unwrap();
 
+        // Проверяем прямой chat, не production-конвертацию Structured Output.
         let response = client.chat(request).await.unwrap();
 
+        // При пустом choices проверки ниже не выполняются.
         if let Some(choice) = response.choices.first() {
             if let ChatMessage::Assistant {
                 content: Some(ChatMessageContent::Text(text)),
@@ -180,6 +254,7 @@ mod structured_output_integration_tests {
         }
     }
 
+    // Два сценария на каждую запись списка провайдеров.
     macro_rules! generate_structured_output_tests {
         ($($provider:ident: $model:expr, $env_var:expr);*) => {
             paste::paste! {
@@ -198,6 +273,7 @@ mod structured_output_integration_tests {
         };
     }
 
+    // Имена моделей — фиксированные тестовые данные текущего репозитория.
     generate_structured_output_tests! {
         openai: "gpt-4o-mini", "OPENAI_API_KEY";
         anthropic: "claude-3-5-sonnet-20241022", "ANTHROPIC_API_KEY";

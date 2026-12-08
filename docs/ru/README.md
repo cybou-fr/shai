@@ -216,6 +216,18 @@ limitations under the License.
 
 Практика: проследить преобразование System/User/Assistant/Tool в Messages API, затем text/tool_use обратно в общий ответ. Нарисовать состояние SSE-парсера для события, разделённого между двумя сетевыми блоками; отличить partial_json от полного объекта аргументов. Сравнить mock, диагностический и реальный интеграционный тест, рассчитать число функций, созданных макросом. Каталог shai-llm/src/providers/ полностью прошёл первый учебный проход. Исходная логика, настройки и тестовые данные сохранены. Сборка и тесты не запускались.
 
+## Часть XVII. Function Calling и Structured Output
+
+133. [Function Calling: структура подсистемы](../../shai-llm/src/tool/mod.rs).
+134. [ToolDescription, ToolBox и стратегии](../../shai-llm/src/tool/tool.rs).
+135. [Диспетчеризация и fallback](../../shai-llm/src/tool/call.rs).
+136. [Нативный Function Calling Auto](../../shai-llm/src/tool/call_fc_auto.rs).
+137. [Function Calling Required и no_op](../../shai-llm/src/tool/call_fc_required.rs).
+138. [Structured Output: JSON Schema и нормализация](../../shai-llm/src/tool/call_structured_output.rs).
+139. [Тестирование структурированного вывода](../../shai-llm/src/tool/test_so.rs).
+
+Практика: проследить один запрос через три стратегии; различать ToolCallMethod::Auto и tool_choice=Auto, составить JSON Schema двух учебных инструментов и объяснить oneOf, const и required. Проверить перенос параметров, обработку no_op и соответствие фактического запроса подготовленной истории. Разделить выбор инструмента моделью, валидацию параметров, авторизацию и исполнение. Все семь Rust-файлов shai-llm/src/tool/ прошли первый учебный проход. Исходная логика сохранена. Сборка и тесты не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -231,7 +243,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 130. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 137. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -458,12 +470,12 @@ limitations under the License.
 - [x] [`shai-llm/src/providers/openrouter/openrouter.rs`](../../shai-llm/src/providers/openrouter/openrouter.rs)
 - [x] [`shai-llm/src/providers/ovhcloud.rs`](../../shai-llm/src/providers/ovhcloud.rs)
 - [x] [`shai-llm/src/providers/tests.rs`](../../shai-llm/src/providers/tests.rs)
-- [ ] [`shai-llm/src/tool/call.rs`](../../shai-llm/src/tool/call.rs)
-- [ ] [`shai-llm/src/tool/call_fc_auto.rs`](../../shai-llm/src/tool/call_fc_auto.rs)
-- [ ] [`shai-llm/src/tool/call_fc_required.rs`](../../shai-llm/src/tool/call_fc_required.rs)
-- [ ] [`shai-llm/src/tool/call_structured_output.rs`](../../shai-llm/src/tool/call_structured_output.rs)
-- [ ] [`shai-llm/src/tool/mod.rs`](../../shai-llm/src/tool/mod.rs)
-- [ ] [`shai-llm/src/tool/test_so.rs`](../../shai-llm/src/tool/test_so.rs)
-- [ ] [`shai-llm/src/tool/tool.rs`](../../shai-llm/src/tool/tool.rs)
+- [x] [`shai-llm/src/tool/call.rs`](../../shai-llm/src/tool/call.rs)
+- [x] [`shai-llm/src/tool/call_fc_auto.rs`](../../shai-llm/src/tool/call_fc_auto.rs)
+- [x] [`shai-llm/src/tool/call_fc_required.rs`](../../shai-llm/src/tool/call_fc_required.rs)
+- [x] [`shai-llm/src/tool/call_structured_output.rs`](../../shai-llm/src/tool/call_structured_output.rs)
+- [x] [`shai-llm/src/tool/mod.rs`](../../shai-llm/src/tool/mod.rs)
+- [x] [`shai-llm/src/tool/test_so.rs`](../../shai-llm/src/tool/test_so.rs)
+- [x] [`shai-llm/src/tool/tool.rs`](../../shai-llm/src/tool/tool.rs)
 - [ ] [`shai-macros/Cargo.toml`](../../shai-macros/Cargo.toml)
 - [x] [`shai-macros/src/lib.rs`](../../shai-macros/src/lib.rs)
