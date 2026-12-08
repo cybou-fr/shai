@@ -1,3 +1,119 @@
+//! # Урок 100. Сжатие истории агента: progressive и priority-based
+//!
+//! Trace — последовательность ChatMessage, представляющая историю
+//! взаимодействия. Контекстное окно LLM ограничено токенами, поэтому
+//! длинные результаты инструментов могут вытеснять полезный контекст
+//! или делать запрос слишком большим. В этом модуле применяется
+//! сжатие старых Tool-сообщений, не генеративная суммаризация диалога.
+//!
+//! ## Оценка размера
+//!
+//! estimate_trace_chars получает &[ChatMessage], заимствованный срез.
+//! iter().map(...) вычисляет длину каждого сообщения, sum()
+//! складывает значения. match по enum выделяет System, User,
+//! Tool, Assistant и Developer. Шаблон | объединяет варианты
+//! с одинаковой обработкой. Для Assistant поле content является
+//! Option, поэтому as_ref и and_then извлекают только Text.
+//! unwrap_or(0) даёт ноль для отсутствующего или иного содержимого.
+//!
+//! Функция измеряет байты текста через s.len(), не Unicode-символы
+//! и не токены. Она не включает аргументы tool calls, идентификаторы,
+//! нетекстовый контент, служебные поля JSON, схемы инструментов
+//! и прочие части запроса. CoderBrain добавляет System-сообщение
+//! после сокращения локального trace. Поэтому даже соблюдённый
+//! max_chars не гарантирует попадание полного запроса в окно модели.
+//!
+//! ## Прогрессивное сокращение
+//!
+//! compact_trace_progressive получает &mut [ChatMessage],
+//! то есть изменяемый срез. pct = total * 100 / max_chars.max(1)
+//! вычисляет целочисленный процент; max(1) защищает деление
+//! от нуля, но не переполнение умножения для огромных значений.
+//! Выбирается целевой бюджет одного старого Tool-сообщения:
+//! - менее 50%: ничего;
+//! - от 50%: 4000 байтов;
+//! - от 70%: 2000 байтов;
+//! - от 85%: 500 байтов.
+//!
+//! keep_recent=100 защищает последние сто сообщений, не ходов
+//! пользователя и не групп вызовов. Если сообщений не больше ста,
+//! сокращение не применяется независимо от объёма текста.
+//! cutoff отделяет старую часть истории. iter_mut().take(cutoff)
+//! даёт изменяемые ссылки на элементы старого префикса.
+//! if let выбирает только Tool с Text. Уже помеченные
+//! "[compacted]" и достаточно короткие строки пропускаются.
+//! *s = compact_generic(...) заменяет содержимое, сохраняя
+//! роль и остальные поля сообщения. _tool_metadata не используется.
+//! Флаг compacted показывает, что была выполнена замена, а не
+//! обязательно точное число сэкономленных байтов.
+//!
+//! ## Жёсткое сокращение
+//!
+//! compact_trace_if_needed сначала вызывает прогрессивную стадию.
+//! Её bool не сохраняется: если новая оценка уже под лимитом,
+//! функция возвращает false, даже если история была изменена.
+//! Если лимит превышен, снова выделяется старый префикс.
+//! Собирается Vec<(usize, usize)> с индексами Tool-сообщений
+//! и их длиной. Размер сравнивается с длиной "[compacted]":
+//! это не проверка префикса, поэтому некоторые уже сокращённые
+//! записи с метаданными могут повторно попасть в кандидаты.
+//!
+//! sort_by_key с std::cmp::Reverse(size) сортирует по убыванию
+//! размера. Это жадная стратегия (greedy): сначала выбираются
+//! наиболее крупные результаты, а не наиболее неважные по смыслу.
+//! Сортировка M кандидатов требует порядка O(M log M) сравнений;
+//! предварительное сканирование истории линейно по числу сообщений.
+//! Алгоритм не анализирует семантику пользовательской цели.
+//!
+//! Цикл останавливается при достижении max_chars или исчерпании
+//! кандидатов. Для выбранного Tool берётся tool_call_id, затем
+//! HashMap метаданных позволяет восстановить название инструмента
+//! и primary_param. Примеры текстовых заглушек:
+//! "[compacted] read(src/main.rs)" или просто "[compacted]".
+//! Option::map строит строку при наличии записи,
+//! unwrap_or_else лениво использует запасной вариант.
+//! Сохраняется исходный tool_call_id, что важно для связи результата
+//! с запросом Assistant. Роль Tool и позиция в последовательности
+//! также сохраняются; исходное содержимое теряется.
+//!
+//! current_total обновляется вычитанием old_size и прибавлением
+//! new_size. Если заглушка из метаданных длиннее оригинала,
+//! общий размер может вырасти. Здесь нет проверки, что замена
+//! действительно короче. Функция возвращает bool выполненных замен,
+//! не гарантию достижения лимита.
+//!
+//! ## Почему лимит не является строгим
+//!
+//! Последние 100 сообщений никогда не сокращаются этой функцией.
+//! Старые User/System/Assistant/Developer и нетекстовые данные
+//! не являются кандидатами. Если их объём превышает бюджет,
+//! даже полная замена старых Tool-результатов не решит задачу.
+//! Поэтому название hard compaction обозначает более сильную
+//! эвристику, а не математический hard cap.
+//! Сжатие сохраняет структуру связей, но может потерять факты,
+//! ошибки и результаты, нужные для последующих решений.
+//! В CoderBrain этот алгоритм работает над копией истории,
+//! а не удаляет исходные сообщения непосредственно из AgentCore.
+//!
+//! Метаданные primary_param могут содержать путь или другой текст,
+//! который также включается в заглушку. Сокращение не является
+//! обезличиванием или гарантированным удалением секретов.
+//!
+//! ## Тестирование
+//!
+//! Тесты проверяют отсутствие ненужной обработки, сохранение
+//! последних 100 сообщений, замену старых результатов, пороги
+//! progressive и совместное применение стадий.
+//! Некоторые проверки слабее заявленного намерения:
+//! при 50%/70% входные строки уже меньше целевого бюджета,
+//! поэтому тесты не доказывают фактическое сокращение.
+//! Тест largest-first ищет любую заглушку, не идентификатор
+//! конкретного крупнейшего сообщения. Тесты с одиночными
+//! длинными строками не проверяют качество сохранения смысла.
+//! Нужны отдельные проверки bool при одной progressive-стадии,
+//! недостижимого лимита, повторных заглушек и полного бюджета
+//! запроса в токенах. В этом проходе тесты не запускались.
+
 use std::collections::HashMap;
 
 use openai_dive::v1::resources::chat::{ChatMessage, ChatMessageContent};
@@ -6,9 +122,11 @@ use super::generic::compact_generic;
 use crate::agent::agent::ToolCallInfo;
 
 /// Estimate the total character length of a trace by summing message content lengths.
+// Оценка суммарного текста в байтах, не полного запроса в токенах.
 fn estimate_trace_chars(trace: &[ChatMessage]) -> usize {
     trace
         .iter()
+        // Каждое сообщение преобразуется в числовую оценку размера.
         .map(|msg| {
             let text = match msg {
                 ChatMessage::System { content, .. }
@@ -51,8 +169,10 @@ fn compact_trace_progressive(
     _tool_metadata: &HashMap<String, ToolCallInfo>,
 ) -> bool {
     let total = estimate_trace_chars(trace);
+    // Целочисленный процент; max(1) защищает деление от нуля.
     let pct = total * 100 / max_chars.max(1);
 
+    // Чем ближе к пределу, тем меньше бюджет старого результата.
     let target_budget = if pct >= 85 {
         500
     } else if pct >= 70 {
@@ -63,6 +183,7 @@ fn compact_trace_progressive(
         return false;
     };
 
+    // Защищаем последние сообщения, а не последние сто ходов.
     let keep_recent = 100;
     if trace.len() <= keep_recent {
         return false;
@@ -71,6 +192,7 @@ fn compact_trace_progressive(
     let cutoff = trace.len() - keep_recent;
     let mut compacted = false;
 
+    // Изменяем только старый префикс заимствованного среза.
     for msg in trace.iter_mut().take(cutoff) {
         if let ChatMessage::Tool {
             content: ChatMessageContent::Text(s),
@@ -80,6 +202,7 @@ fn compact_trace_progressive(
             if s.starts_with("[compacted]") || s.len() <= target_budget {
                 continue;
             }
+            // Меняем текст Tool, сохраняя идентификатор и роль.
             *s = compact_generic(s, target_budget);
             compacted = true;
         }
@@ -101,6 +224,7 @@ pub fn compact_trace_if_needed(
     tool_metadata: &HashMap<String, ToolCallInfo>,
 ) -> bool {
     // Progressive compaction first — shrink old tool results before hitting the hard limit
+    // Результат bool первой стадии здесь не учитывается.
     compact_trace_progressive(trace, max_chars, tool_metadata);
 
     let total = estimate_trace_chars(trace);
@@ -116,6 +240,7 @@ pub fn compact_trace_if_needed(
     let cutoff = trace.len() - keep_recent;
 
     // Collect indices of compactable tool messages (older than keep_recent) with their sizes
+    // Кандидаты хранят индекс сообщения и его размер, не копию текста.
     let mut tool_indices: Vec<(usize, usize)> = Vec::new();
     for (i, msg) in trace.iter().enumerate().take(cutoff) {
         if let ChatMessage::Tool { content, .. } = msg {
@@ -124,6 +249,7 @@ pub fn compact_trace_if_needed(
                 _ => 0,
             };
             // Only compact messages that are not already compacted
+            // Сравнение длины не проверяет, начинается ли текст с маркера.
             if size > "[compacted]".len() {
                 tool_indices.push((i, size));
             }
@@ -131,9 +257,11 @@ pub fn compact_trace_if_needed(
     }
 
     // Sort by size descending — compact the largest entries first
+    // Reverse меняет порядок сравнения: большие результаты идут первыми.
     tool_indices.sort_by_key(|&(_, size)| std::cmp::Reverse(size));
 
     let mut compacted = false;
+    // Поддерживаем оценку инкрементально после каждой замены.
     let mut current_total = total;
 
     for &(idx, _size) in &tool_indices {
@@ -150,6 +278,7 @@ pub fn compact_trace_if_needed(
         };
 
         if let ChatMessage::Tool { tool_call_id, .. } = &trace[idx] {
+            // Строим короткую заглушку с информацией об исходном вызове.
             let replacement = tool_metadata
                 .get(tool_call_id)
                 .map(|info| match &info.primary_param {
@@ -159,15 +288,18 @@ pub fn compact_trace_if_needed(
                 .unwrap_or_else(|| "[compacted]".to_string());
 
             let new_size = replacement.len();
+            // Сохраняем исходный tool_call_id, заменяя содержимое.
             trace[idx] = ChatMessage::Tool {
                 tool_call_id: tool_call_id.clone(),
                 content: ChatMessageContent::Text(replacement),
             };
+            // Не проверяется, что новая заглушка действительно короче.
             current_total = current_total - old_size + new_size;
             compacted = true;
         }
     }
 
+    // Возвращаем факт замены, а не доказательство достижения лимита.
     compacted
 }
 
@@ -245,6 +377,7 @@ mod tests {
     }
 
     #[test]
+    // Тест намерения largest-first; итоговая проверка ищет любую заглушку.
     fn test_priority_compaction_largest_first() {
         let mut trace = Vec::new();
         let mut metadata = HashMap::new();
@@ -338,6 +471,7 @@ mod tests {
     }
 
     #[test]
+    // Вход уже меньше целевого 4000, поэтому проверка не доказывает уменьшение.
     fn test_progressive_shrinks_at_50pct() {
         let mut trace = Vec::new();
         let metadata = HashMap::new();

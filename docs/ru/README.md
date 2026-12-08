@@ -153,6 +153,17 @@ limitations under the License.
 
 Практика: проследить один вызов Brain::next_step от ThinkerContext до ThinkerDecision. Разделить базовый кэш промпта и динамические дополнения; сопоставить мягкий бюджет с технической проверкой лимита вызовов, решение модели — с исполнением инструментов. Изучить источники окружения и проектного контекста, ограничения сокращения AGENTS.md, а также изоляцию интеграционных тестов. Все исходные строки промптов и исполняемый код сохранены.
 
+## Часть XII. Compacter и управление размером контекста
+
+95. [Compacter: локальное сжатие контекста с потерями](../../shai-core/src/runners/compacter/mod.rs).
+96. [ANSI, Unicode и Peekable](../../shai-core/src/runners/compacter/ansi.rs).
+97. [Специализированное сжатие логов Cargo, pytest и поиска](../../shai-core/src/runners/compacter/bash_aware.rs).
+98. [Общий алгоритм: дедупликация, head/tail и бюджет диагностики](../../shai-core/src/runners/compacter/generic.rs).
+99. [Конвейер сокращения результата инструмента](../../shai-core/src/runners/compacter/compact.rs).
+100. [История агента: progressive, greedy и сохранение tool_call_id](../../shai-core/src/runners/compacter/trace.rs).
+
+Практика: сравнить исходный лог с результатом каждого прохода; рассчитать бюджет начала, конца и сохранённых ошибок; проверить различие байтов UTF-8, символов и токенов. Проследить старые Tool-сообщения через progressive и priority-based compaction, сохраняя tool_call_id. Отдельно проанализировать сценарий, когда последние 100 сообщений уже превышают лимит. Сжатие с потерями не гарантирует сохранение смысла или достижение контекстного окна. Исполняемый код сохранён; тесты не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -168,7 +179,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 93. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 99. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -263,12 +274,12 @@ limitations under the License.
 - [x] [`shai-core/src/runners/coder/mod.rs`](../../shai-core/src/runners/coder/mod.rs)
 - [x] [`shai-core/src/runners/coder/prompt.rs`](../../shai-core/src/runners/coder/prompt.rs)
 - [x] [`shai-core/src/runners/coder/tests.rs`](../../shai-core/src/runners/coder/tests.rs)
-- [ ] [`shai-core/src/runners/compacter/ansi.rs`](../../shai-core/src/runners/compacter/ansi.rs)
-- [ ] [`shai-core/src/runners/compacter/bash_aware.rs`](../../shai-core/src/runners/compacter/bash_aware.rs)
-- [ ] [`shai-core/src/runners/compacter/compact.rs`](../../shai-core/src/runners/compacter/compact.rs)
-- [ ] [`shai-core/src/runners/compacter/generic.rs`](../../shai-core/src/runners/compacter/generic.rs)
-- [ ] [`shai-core/src/runners/compacter/mod.rs`](../../shai-core/src/runners/compacter/mod.rs)
-- [ ] [`shai-core/src/runners/compacter/trace.rs`](../../shai-core/src/runners/compacter/trace.rs)
+- [x] [`shai-core/src/runners/compacter/ansi.rs`](../../shai-core/src/runners/compacter/ansi.rs)
+- [x] [`shai-core/src/runners/compacter/bash_aware.rs`](../../shai-core/src/runners/compacter/bash_aware.rs)
+- [x] [`shai-core/src/runners/compacter/compact.rs`](../../shai-core/src/runners/compacter/compact.rs)
+- [x] [`shai-core/src/runners/compacter/generic.rs`](../../shai-core/src/runners/compacter/generic.rs)
+- [x] [`shai-core/src/runners/compacter/mod.rs`](../../shai-core/src/runners/compacter/mod.rs)
+- [x] [`shai-core/src/runners/compacter/trace.rs`](../../shai-core/src/runners/compacter/trace.rs)
 - [ ] [`shai-core/src/runners/gerund/gerund.rs`](../../shai-core/src/runners/gerund/gerund.rs)
 - [ ] [`shai-core/src/runners/gerund/mod.rs`](../../shai-core/src/runners/gerund/mod.rs)
 - [ ] [`shai-core/src/runners/gerund/prompt.rs`](../../shai-core/src/runners/gerund/prompt.rs)

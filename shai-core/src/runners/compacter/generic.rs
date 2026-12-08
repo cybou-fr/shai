@@ -1,3 +1,119 @@
+//! # Урок 98. Общий алгоритм сжатия: дедупликация, head/tail и бюджет ошибок
+//!
+//! compact_generic — детерминированное сокращение произвольного вывода.
+//! Он сначала удаляет ANSI, затем объединяет последовательные
+//! одинаковые строки, а при необходимости применяет head/tail:
+//! оставляет начало и конец, а из удаляемой середины старается
+//! сохранить важные диагностические строки.
+//!
+//! Это сжатие с потерями, не алгоритм архивирования. Его качество
+//! оценивается не только размером результата, но и сохранением
+//! информации, необходимой следующему шагу модели.
+//! В Rust String::len() и &str::len() считают байты UTF-8.
+//! Названия max_chars и char_budget не меняют эту семантику.
+//! Токены LLM вычисляются отдельным токенизатором и не имеют
+//! постоянного соотношения с байтами или Unicode-символами.
+//!
+//! ## Распознавание ошибок
+//!
+//! ERROR_PATTERN содержит альтернативы строковых признаков.
+//! Здесь нет границ слов или общего флага (?i), поэтому возможны
+//! ложные совпадения и пропуски других форматов/регистров.
+//! OnceLock<Regex> хранит скомпилированный шаблон; get_or_init
+//! инициализирует его при первом обращении, в отличие от
+//! повторной компиляции в каждом вызове.
+//! Это эвристика приоритета, а не классификатор успешности команды.
+//!
+//! Константы определяют максимум 20 строк ошибок, долю бюджета 1/4,
+//! резерв 64 байта для маркеров и предел восьми итераций уточнения.
+//! TRUNCATION_SUFFIX содержит многобайтовый символ многоточия.
+//! При вычислении размера используются байты, включая этот суффикс.
+//!
+//! ## Дедупликация соседних строк
+//!
+//! collapse_duplicate_lines собирает Vec<&str> из input.lines().
+//! Итератор peekable позволяет сравнить следующую строку с текущей
+//! без её потребления. Пока значения равны, счётчик увеличивается.
+//! Серия из N одинаковых строк заменяется строкой с маркером …×N.
+//! Разнесённые в разных местах одинаковые строки не объединяются.
+//! Порядок остальных строк сохраняется, но исходный CRLF и финальный
+//! перевод строки могут не сохраниться. Это важно при обработке
+//! вывода, где пробелы или границы строк имеют смысл.
+//!
+//! compact_generic сравнивает с max_chars длину stripped,
+//! а не длину collapsed. Если исходник уже помещается,
+//! добавленный маркер для коротких повторов теоретически способен
+//! сделать итог больше лимита. Если collapsed уже достаточно короток,
+//! вызов truncate_head_tail всё равно возможен. Это отдельный
+//! пограничный случай, а не строгое доказательство предела.
+//!
+//! ## Бюджет начала и конца
+//!
+//! fit_head_tail получает срез строк и общий бюджет на каждую сторону.
+//! Первый цикл отбирает последовательные строки с начала,
+//! считая line.len()+1 для перевода строки. Если целая следующая
+//! строка не помещается, цикл прерывается. Второй цикл через rev()
+//! движется с конца, останавливаясь до пересечения с head.
+//! Кортеж (head_count, tail_count) возвращает два числа.
+//! Срезы строк не копируют их содержимое. Последовательность
+//! длинных строк может оставить обе части пустыми.
+//!
+//! preserved_block_cost суммирует длину заголовка блока,
+//! строк и разделителей. sum::<usize>() явно выбирает тип суммы.
+//! collect_preserved резервирует место для заголовка,
+//! фильтрует середину по is_error_line и сохраняет первые
+//! подходящие диагностики до лимита строк и байтов.
+//! При непомещающейся строке берётся допустимый фрагмент,
+//! если для него достаточно места, затем цикл прекращается.
+//! Это не оптимизация всех комбинаций строк: после большой
+//! строки более короткие поздние ошибки уже не рассматриваются.
+//!
+//! truncate_to_char_boundary уменьшает индекс, пока он не совпадёт
+//! с границей UTF-8. is_char_boundary проверяет допустимость
+//! байтовой позиции для среза &str; без этого Rust может panic.
+//! Функция возвращает заимствованный префикс без копирования.
+//! Она не гарантирует сохранение целой графемы или визуального слова.
+//!
+//! ## Итеративное уточнение
+//!
+//! truncate_head_tail сначала выделяет четверть max_chars под
+//! диагностику. На каждой итерации рассчитывается бюджет одной
+//! стороны: (max_chars - reserved - MARKER_RESERVE) / 2.
+//! saturating_sub не допускает переполнения при вычитании
+//! из usize. Сужение начала/конца расширяет удаляемую середину,
+//! в ней могут появиться новые ошибки, меняющие стоимость блока.
+//! Алгоритм уточняет reserve до стабилизации (cost <= reserved)
+//! либо до MAX_BUDGET_PASSES. Кортежное присваивание обновляет
+//! head_count, tail_count и preserved одновременно на уровне
+//! выражения. Если сходимость не достигнута, резервируется
+//! максимальная доля бюджета для диагностики и расчёт повторяется.
+//!
+//! После выбора диапазонов omitted вычисляет число полностью
+//! пропущенных строк после дедупликации, не исходное число записей.
+//! Строка, сохранённая частично, тоже уменьшает этот счётчик.
+//! Результат строится в String: начало, маркер, блок диагностики,
+//! конец. with_capacity — резерв памяти, не ограничитель.
+//! Финальный pop удаляет завершающий LF.
+//!
+//! ## Гарантии и пограничные случаи
+//!
+//! Комментарий обещает строгий max_chars, однако при очень маленьком
+//! лимите сам обязательный маркер может быть длиннее бюджета.
+//! Ветка возврата collapsed при коротком stripped также требует
+//! отдельной проверки. Очень длинная строка без признаков ошибки
+//! может исчезнуть целиком, поскольку head/tail сохраняет целые строки.
+//! В этом алгоритме нет финального измерения токенов, глобальной
+//! проверки всех вариантов размера или сохранения смысла JSON/кода.
+//! Повторная обработка текста может изменить прежние маркеры.
+//! Потребление памяти на исходник и временные Vec не ограничивается
+//! самим лимитом выходного текста.
+//!
+//! Тесты проверяют дедупликацию, ANSI, head/tail, сохранение ошибок,
+//! максимум 20 диагностик, обрезку длинных ошибок и UTF-8.
+//! Полезны дополнительные проверки нулевого/малого бюджета,
+//! коротких повторов, одного большого ряда, CRLF и Unicode-графем.
+//! В текущем проходе тесты не выполнялись.
+
 use super::ansi::strip_ansi;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -27,6 +143,7 @@ const MIN_TRUNCATED_FRAGMENT: usize = 16;
 /// Cap on budget-refinement passes (converges in 2-3 in practice).
 const MAX_BUDGET_PASSES: usize = 8;
 
+// Разделяем скомпилированный шаблон между вызовами.
 static ERROR_RE: OnceLock<Regex> = OnceLock::new();
 
 fn is_error_line(line: &str) -> bool {
@@ -44,9 +161,12 @@ fn is_error_line(line: &str) -> bool {
 ///    also preserve error/diagnostic lines (matching `ERROR_PATTERN`) from
 ///    the omitted middle. The assembled result never exceeds `max_chars`.
 pub fn compact_generic(input: &str, max_chars: usize) -> String {
+    // Сначала удаляем распознанные управляющие последовательности.
     let stripped = strip_ansi(input);
+    // Объединяем только соседние одинаковые строки.
     let collapsed = collapse_duplicate_lines(&stripped);
 
+    // Проверяется stripped, а не фактическая длина collapsed.
     if stripped.len() <= max_chars {
         return collapsed;
     }
@@ -62,10 +182,12 @@ fn collapse_duplicate_lines(input: &str) -> String {
     }
 
     let mut result = String::with_capacity(input.len());
+    // Смотрим вперёд без потери очередной отличающейся строки.
     let mut iter = lines.iter().peekable();
 
     while let Some(line) = iter.next() {
         let mut count = 1;
+        // Считаем последовательную серию равных значений.
         while iter.peek() == Some(&line) {
             count += 1;
             iter.next();
@@ -88,10 +210,12 @@ fn collapse_duplicate_lines(input: &str) -> String {
 
 /// Count how many lines fit from the start and from the end of `lines`
 /// within `char_budget` (each), without overlapping.
+// Выбираем число целых строк с обеих сторон без пересечения.
 fn fit_head_tail(lines: &[&str], char_budget: usize) -> (usize, usize) {
     let mut head_count = 0;
     let mut head_size = 0;
     for (i, line) in lines.iter().enumerate() {
+        // Учитываем байты строки и предполагаемый LF.
         let candidate = head_size + line.len() + 1;
         if candidate > char_budget {
             break;
@@ -102,6 +226,7 @@ fn fit_head_tail(lines: &[&str], char_budget: usize) -> (usize, usize) {
 
     let mut tail_count = 0;
     let mut tail_size = 0;
+    // Идём с конца, пока не пересекли уже выбранное начало.
     for i in (0..lines.len()).rev() {
         if i < head_count {
             break;
@@ -123,6 +248,7 @@ fn preserved_header(count: usize) -> String {
 
 /// Cost in chars of the preserved block as assembled: header line + one
 /// newline per preserved line + the lines themselves.
+// Стоимость диагностического блока в байтах вместе с заголовком.
 fn preserved_block_cost(block: &[String]) -> usize {
     if block.is_empty() {
         return 0;
@@ -135,10 +261,12 @@ fn preserved_block_cost(block: &[String]) -> usize {
 /// `budget` chars; a line that only partially fits is truncated with
 /// [`TRUNCATION_SUFFIX`] when a useful fragment remains.
 fn collect_preserved(middle: &[&str], budget: usize) -> Vec<String> {
+    // Резервируем заголовок; saturating_sub не уходит ниже нуля.
     let line_budget = budget.saturating_sub(MAX_PRESERVED_HEADER_LEN + 1);
     let mut preserved: Vec<String> = Vec::new();
     let mut used = 0;
 
+    // Эвристически выбираем ошибки из удаляемой середины.
     for line in middle.iter().filter(|line| is_error_line(line)) {
         if preserved.len() >= MAX_PRESERVED_ERROR_LINES {
             break;
@@ -153,6 +281,7 @@ fn collect_preserved(middle: &[&str], budget: usize) -> Vec<String> {
         let room = line_budget.saturating_sub(used + 1);
         if room >= TRUNCATION_SUFFIX.len() + MIN_TRUNCATED_FRAGMENT {
             let keep = room - TRUNCATION_SUFFIX.len();
+            // Обрезаем по корректной границе UTF-8 перед добавлением суффикса.
             let mut fragment = truncate_to_char_boundary(line, keep).to_string();
             fragment.push_str(TRUNCATION_SUFFIX);
             preserved.push(fragment);
@@ -169,6 +298,7 @@ fn truncate_to_char_boundary(s: &str, max: usize) -> &str {
         return s;
     }
     let mut end = max;
+    // Отступаем от произвольной байтовой позиции до допустимой границы.
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
@@ -188,6 +318,7 @@ fn truncate_head_tail(input: &str, max_chars: usize) -> String {
         return input.to_string();
     }
 
+    // Не более четверти бюджета выделяется на диагностический блок.
     let preserved_budget = max_chars / PRESERVED_BUDGET_DIVISOR;
 
     let mut reserved = 0;
@@ -196,15 +327,19 @@ fn truncate_head_tail(input: &str, max_chars: usize) -> String {
     let mut preserved: Vec<String> = Vec::new();
     let mut converged = false;
 
+    // Ограничиваем число перерасчётов, чтобы не зациклиться.
     for _ in 0..MAX_BUDGET_PASSES {
+        // Остаток после резерва делим между началом и концом.
         let char_budget = max_chars.saturating_sub(reserved + MARKER_RESERVE) / 2;
         let (head, tail) = fit_head_tail(&lines, char_budget);
         if head + tail >= lines.len() {
             return input.to_string();
         }
+        // Новые границы середины могут изменить набор сохраняемых ошибок.
         let block = collect_preserved(&lines[head..lines.len() - tail], preserved_budget);
         let cost = preserved_block_cost(&block);
         (head_count, tail_count, preserved) = (head, tail, block);
+        // Зарезервированного объёма уже достаточно для выбранного блока.
         if cost <= reserved {
             converged = true;
             break;
@@ -212,6 +347,7 @@ fn truncate_head_tail(input: &str, max_chars: usize) -> String {
         reserved = cost;
     }
 
+    // Запасной расчёт с максимальной долей резерва.
     if !converged {
         // Pathological input kept growing the reserved cost; fall back to the
         // worst-case reservation so the size guarantee still holds.
@@ -227,8 +363,10 @@ fn truncate_head_tail(input: &str, max_chars: usize) -> String {
 
     let head_lines = &lines[..head_count];
     let tail_lines = &lines[lines.len() - tail_count..];
+    // Число полностью пропущенных строк после дедупликации.
     let omitted = lines.len() - head_count - tail_count - preserved.len();
 
+    // capacity не ограничивает последующие push_str; малый бюджет требует проверки.
     let mut result = String::with_capacity(max_chars);
     for line in head_lines {
         result.push_str(line);
