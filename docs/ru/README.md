@@ -130,6 +130,18 @@ limitations under the License.
 
 Практика: сравнить сетевой запрос с вызовом MCP, изучить преобразование HTTP-статуса в ToolResult; проследить, как общий TodoStorage хранит рабочий план, а MEMORY.md сохраняет факты между сессиями. Различать лимит контекста, размер файла и токены модели; рассмотреть область доверия для текста, попадающего в промпт. Следующие главы разберут Skills и обнаружение промптов. Наблюдения об ограничениях предназначены для будущих тестов; исполняемый код сохранён.
 
+## Часть X. Skills, промпты и интеграция с LLM
+
+82. [Пользовательские промпты: назначение](../../shai-core/src/tools/prompts/mod.rs).
+83. [Обнаружение промптов, приоритеты и сохранение выбора](../../shai-core/src/tools/prompts/discovery.rs).
+84. [Skills и двухступенчатая загрузка контекста](../../shai-core/src/tools/skills/mod.rs).
+85. [Встроенные ресурсы: include_str!, static lifetime](../../shai-core/src/tools/skills/builtin.rs).
+86. [Обнаружение и объединение навыков](../../shai-core/src/tools/skills/discovery.rs).
+87. [Загрузка SKILL.md, схема и ToolResult](../../shai-core/src/tools/skills/skill_tool.rs).
+88. [Интеграционные тесты с LLM и tool calling](../../shai-core/src/tools/tests_llm.rs).
+
+Практика: создать учебный Markdown-документ с name и description, проследить его обнаружение и загрузку. Сопоставить каталог навыков с полной инструкцией, разобрать приоритет project > global > built-in, сравнить include_str! и чтение файла во время выполнения. Затем проследить запрос к модели со схемой инструмента и отличить выбор tool call от его реального исполнения. Первый учебный проход каталога shai-core/src/tools/ завершён. Исполняемый код сохранён; тесты не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -145,7 +157,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 80. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 87. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -309,13 +321,13 @@ limitations under the License.
 - [x] [`shai-core/src/tools/memory/structs.rs`](../../shai-core/src/tools/memory/structs.rs)
 - [x] [`shai-core/src/tools/memory/tests.rs`](../../shai-core/src/tools/memory/tests.rs)
 - [x] [`shai-core/src/tools/mod.rs`](../../shai-core/src/tools/mod.rs)
-- [ ] [`shai-core/src/tools/prompts/discovery.rs`](../../shai-core/src/tools/prompts/discovery.rs)
-- [ ] [`shai-core/src/tools/prompts/mod.rs`](../../shai-core/src/tools/prompts/mod.rs)
-- [ ] [`shai-core/src/tools/skills/builtin.rs`](../../shai-core/src/tools/skills/builtin.rs)
-- [ ] [`shai-core/src/tools/skills/discovery.rs`](../../shai-core/src/tools/skills/discovery.rs)
-- [ ] [`shai-core/src/tools/skills/mod.rs`](../../shai-core/src/tools/skills/mod.rs)
-- [ ] [`shai-core/src/tools/skills/skill_tool.rs`](../../shai-core/src/tools/skills/skill_tool.rs)
-- [ ] [`shai-core/src/tools/tests_llm.rs`](../../shai-core/src/tools/tests_llm.rs)
+- [x] [`shai-core/src/tools/prompts/discovery.rs`](../../shai-core/src/tools/prompts/discovery.rs)
+- [x] [`shai-core/src/tools/prompts/mod.rs`](../../shai-core/src/tools/prompts/mod.rs)
+- [x] [`shai-core/src/tools/skills/builtin.rs`](../../shai-core/src/tools/skills/builtin.rs)
+- [x] [`shai-core/src/tools/skills/discovery.rs`](../../shai-core/src/tools/skills/discovery.rs)
+- [x] [`shai-core/src/tools/skills/mod.rs`](../../shai-core/src/tools/skills/mod.rs)
+- [x] [`shai-core/src/tools/skills/skill_tool.rs`](../../shai-core/src/tools/skills/skill_tool.rs)
+- [x] [`shai-core/src/tools/tests_llm.rs`](../../shai-core/src/tools/tests_llm.rs)
 - [x] [`shai-core/src/tools/todo/mod.rs`](../../shai-core/src/tools/todo/mod.rs)
 - [x] [`shai-core/src/tools/todo/structs.rs`](../../shai-core/src/tools/todo/structs.rs)
 - [x] [`shai-core/src/tools/todo/tests.rs`](../../shai-core/src/tools/todo/tests.rs)

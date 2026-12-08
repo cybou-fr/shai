@@ -1,8 +1,75 @@
+//! # Урок 86. Обнаружение Skills и управление контекстом
+//!
+//! SkillInfo содержит имя, описание, путь и Option<&'static str>
+//! для встроенного содержимого. serde(skip) исключает поле content
+//! из сериализации и десериализации; при восстановлении оно получает
+//! default (None). Сериализованный SkillInfo поэтому не является
+//! полноценным снимком встроенного навыка. Clone копирует владеющие
+//! метаданные, но статическая ссылка просто копируется.
+//!
+//! source() определяет отображаемый уровень по наличию content
+//! и принадлежности пути текущему git root/.shai/skills.
+//! Path::starts_with сравнивает компоненты пути, не проверяет
+//! физическую принадлежность после разрешения ссылок.
+//! Это вычисляемая метка происхождения, не неизменяемая запись
+//! источника или результат криптографической проверки.
+//!
+//! ## Поиск дисковых навыков
+//!
+//! discover_skills_in_dir обходит непосредственные подкаталоги.
+//! read_dir возвращает Result, flatten отбрасывает ошибки записей.
+//! В каждом подкаталоге ищется точное имя SKILL.md.
+//! read_to_string читает весь файл; отсутствие или ошибка чтения
+//! пропускает навык. Общий parse_frontmatter возвращает имя и
+//! описание; fallback использует имя каталога. Путь сохраняется,
+//! а полный текст не сохраняется в SkillInfo (content: None).
+//! Это обнаружение метаданных, но не потоковый разбор или проверка
+//! ограниченного размера. Типы файлов и символические ссылки
+//! не подвергаются отдельной проверке границы доверенного каталога.
+//!
+//! discover_skills собирает три уровня: git root/.shai/skills,
+//! HOME/.config/shai/skills, встроенные навыки. В отличие от
+//! глобальной памяти, здесь нет обработки XDG_CONFIG_HOME.
+//! Если git root или HOME отсутствует, соответствующий уровень
+//! остаётся пустым. Порядок приоритета передаётся явно массивом Vec.
+//!
+//! ## Слияние и каталог
+//!
+//! merge_skill_tiers получает &[Vec<SkillInfo>] — заимствованный
+//! срез списков. Два вложенных for проходят по уровням и элементам
+//! без перемещения исходных коллекций. HashSet::insert возвращает
+//! true только если имя добавлено впервые. Поэтому побеждает
+//! первый встретившийся навык с данным именем:
+//! проектный > глобальный > встроенный. В пределах одного уровня
+//! при повторе выбирается первый, а read_dir не сортируется.
+//! Клонирование SkillInfo создаёт независимый набор метаданных.
+//! Это стратегия shadowing по имени, а не проверка полномочий.
+//! Проект может перекрыть привычную глобальную инструкцию;
+//! происхождение и согласие пользователя нужно учитывать отдельно.
+//!
+//! format_skill_catalog строит компактный Markdown-каталог для LLM.
+//! Пустой список возвращает пустую строку. Для каждой записи
+//! формируется имя и при наличии краткое описание. Последняя строка
+//! объясняет использование инструмента skill. join("\n") объединяет
+//! строки. Это пример progressive disclosure: модель сначала видит
+//! список процедур и выбирает, какую подробную инструкцию запросить.
+//! Экономия контекста зависит от размера каталога и инструкций;
+//! явного общего лимита или экранирования имён/описаний здесь нет.
+//! Метаданные из дисковых документов остаются недоверенным текстом.
+//!
+//! Тесты проверяют обнаружение, fallback, каталог, порядок уровней,
+//! встроенный memory, отсутствие дублей и метку источника.
+//! Проверки с реальным discover_skills зависят от окружения;
+//! они не доказывают безопасность проектных переопределений,
+//! детерминированность одинаковых имён в одном каталоге или
+//! отсутствие изменений файла между обнаружением и загрузкой.
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Metadata extracted from a SKILL.md file's frontmatter.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Дисковые и встроенные источники имеют одну модель метаданных.
 pub struct SkillInfo {
     /// Skill name (from frontmatter `name` or directory name)
     pub name: String,
@@ -18,6 +85,7 @@ pub struct SkillInfo {
 impl SkillInfo {
     /// Human-readable tier this skill was discovered from:
     /// `"project"`, `"global"`, or `"built-in"`.
+    // Вычисляем отображаемую метку, а не проверяем авторизацию.
     pub fn source(&self) -> &'static str {
         if self.content.is_some() {
             return "built-in";
@@ -50,6 +118,7 @@ pub(crate) fn parse_skill_frontmatter(content: &str) -> Option<(String, String)>
 fn discover_skills_in_dir(dir: &Path) -> Vec<SkillInfo> {
     let mut skills = Vec::new();
 
+    // Обнаружение рассматривает непосредственные записи каталога.
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return skills,
@@ -61,11 +130,13 @@ fn discover_skills_in_dir(dir: &Path) -> Vec<SkillInfo> {
             continue;
         }
 
+        // Договорённость о фиксированном имени основного документа.
         let skill_md = path.join("SKILL.md");
         if !skill_md.exists() {
             continue;
         }
 
+        // Читаем весь UTF-8 документ для извлечения кратких метаданных.
         let content = match std::fs::read_to_string(&skill_md) {
             Ok(c) => c,
             Err(_) => continue,
@@ -116,6 +187,7 @@ pub fn discover_skills() -> Vec<SkillInfo> {
         global_skills = discover_skills_in_dir(&global_skills_dir);
     }
 
+    // Порядок элементов массива определяет приоритет источников.
     merge_skill_tiers(&[
         project_skills,
         global_skills,
@@ -130,6 +202,7 @@ pub(crate) fn merge_skill_tiers(tiers: &[Vec<SkillInfo>]) -> Vec<SkillInfo> {
     let mut seen_names = std::collections::HashSet::new();
     for tier in tiers {
         for skill in tier {
+            // insert возвращает true только для впервые встреченного имени.
             if seen_names.insert(skill.name.clone()) {
                 skills.push(skill.clone());
             }
@@ -140,6 +213,7 @@ pub(crate) fn merge_skill_tiers(tiers: &[Vec<SkillInfo>]) -> Vec<SkillInfo> {
 
 /// Format the skill catalog for injection into the system prompt.
 /// Returns a compact list of `name: description` pairs.
+// Формируем краткую карту процедур для системного промпта.
 pub fn format_skill_catalog(skills: &[SkillInfo]) -> String {
     if skills.is_empty() {
         return String::new();
@@ -148,6 +222,7 @@ pub fn format_skill_catalog(skills: &[SkillInfo]) -> String {
     let mut lines = Vec::new();
     lines.push("## Available Skills\n".to_string());
     for skill in skills {
+        // Представление зависит от наличия описания.
         if skill.description.is_empty() {
             lines.push(format!("- **{}**", skill.name));
         } else {

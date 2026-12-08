@@ -1,8 +1,44 @@
+//! # Урок 85. Встроенные ресурсы, include_str! и время жизни
+//!
+//! BuiltinSkill хранит fallback_name и content как &'static str.
+//! Это ссылки на данные, доступные в течение жизни программы,
+//! а не владеющие String, требующие отдельного выделения памяти.
+//! Тип приватный: внешний код получает уже преобразованный SkillInfo.
+//!
+//! BUILTIN_SKILLS — константный срез структур. include_str! —
+//! встроенный макрос Rust, читающий UTF-8 файл во время компиляции
+//! и включающий его содержимое как &'static str в программу.
+//! Путь относителен исходному файлу с вызовом макроса.
+//! Если файл отсутствует или не является UTF-8, сборка не удастся.
+//! Для изменения встроенного текста необходимо пересобрать бинарник;
+//! изменение внешнего файла после сборки не меняет встроенные данные.
+//!
+//! Сейчас в срезе только memory. Проектно-специфичные примеры
+//! не включаются в этот список. builtin_skills проходит по ссылкам
+//! на элементы, разбирает метаданные и строит SkillInfo.
+//! unwrap_or_else лениво использует запасное имя и пустое описание.
+//! PathBuf::new — пустой путь, content: Some(skill.content)
+//! позволяет загрузчику выбрать встроенный текст вместо диска.
+//! Сам каталог возвращает Vec владеющих метаданных, но содержание
+//! встроенной инструкции остаётся статической ссылкой.
+//!
+//! Встроенный источник имеет самый низкий приоритет, поэтому
+//! одноимённый дисковый навык может его заменить при обнаружении.
+//! Встроенность означает происхождение из сборки, а не абсолютную
+//! безопасность или неизменность выбранной инструкции.
+//!
+//! Тесты проверяют наличие memory, описания и встроенного тела,
+//! исключение проектных примеров и уникальность имён.
+//! sort_unstable сортирует без гарантии сохранения порядка равных
+//! элементов; dedup удаляет соседние повторы после сортировки.
+//! Сравнение длин фиксирует отсутствие повторов в данном наборе.
+
 use std::path::PathBuf;
 
 use super::discovery::{parse_skill_frontmatter, SkillInfo};
 
 /// A skill bundled inside the binary, keyed by directory name.
+// Статические ссылки на встроенные данные.
 struct BuiltinSkill {
     fallback_name: &'static str,
     content: &'static str,
@@ -15,6 +51,7 @@ struct BuiltinSkill {
 /// a skill with the same name in `.shai/skills/` or `~/.config/shai/skills/`
 /// shadows them. Shai/Rust-specific sample skills live in
 /// `shai-core/examples/skills/` instead and are NOT embedded.
+// include_str! считывает ресурс во время компиляции.
 const BUILTIN_SKILLS: &[BuiltinSkill] = &[BuiltinSkill {
     fallback_name: "memory",
     content: include_str!("../../../skills/memory/SKILL.md"),
@@ -24,6 +61,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[BuiltinSkill {
 pub fn builtin_skills() -> Vec<SkillInfo> {
     BUILTIN_SKILLS
         .iter()
+        // Формируем владеющие метаданные вокруг статического текста.
         .map(|skill| {
             let (name, description) = parse_skill_frontmatter(skill.content)
                 .unwrap_or_else(|| (skill.fallback_name.to_string(), String::new()));
@@ -31,6 +69,7 @@ pub fn builtin_skills() -> Vec<SkillInfo> {
                 name,
                 description,
                 path: PathBuf::new(),
+                // Some позволяет загрузчику не обращаться к файловой системе.
                 content: Some(skill.content),
             }
         })
@@ -79,6 +118,7 @@ mod tests {
         let skills = builtin_skills();
         let mut names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
         let total = names.len();
+        // После сортировки повторяющиеся имена становятся соседними.
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), total, "duplicate built-in skill names");

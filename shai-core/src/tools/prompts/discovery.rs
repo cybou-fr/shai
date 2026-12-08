@@ -1,11 +1,91 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: OVH SAS
 
+//! # Урок 83. Обнаружение промптов, приоритеты и сохранение выбора
+//!
+//! PromptInfo содержит имя, описание и PathBuf — владеющий путь ОС.
+//! Serialize/Deserialize позволяют представить запись в JSON.
+//! Debug служит для диагностики, Clone копирует строки и путь.
+//! Метаданные описывают файл, но не содержат неизменяемого снимка его тела.
+//!
+//! ## Разбор текста и обнаружение
+//!
+//! parse_prompt_frontmatter делегирует работу общему парсеру:
+//! он разбирает ограниченный формат name/description, не весь YAML.
+//! strip_frontmatter реализован отдельно. trim_start заимствует
+//! текст без начальных пробелов. starts_with и find ищут префиксы,
+//! не строгие отдельные строки из трёх дефисов. Индексы 3 и end+4
+//! пропускают ASCII-разделители; диапазон &rest[body_start..]
+//! заимствует оставшийся текст. trim_start_matches('\n') удаляет
+//! только начальные LF, а не все пробелы. При отсутствующем
+//! закрывающем разделителе возвращается копия исходника.
+//! Парсер метаданных и удаление блока не являются строгой
+//! валидацией одного и того же формата.
+//!
+//! discover_prompts_in_dir получает &Path и возвращает Vec<PromptInfo>.
+//! read_dir выдаёт Result итератора, каждый элемент также Result.
+//! Ошибка открытия каталога даёт пустой список; flatten пропускает
+//! ошибки отдельных элементов. Обход не рекурсивный.
+//! path.is_file() проверяет тип записи, extension().is_some_and(...)
+//! сравнивает расширение с "md". Это буквальная проверка регистра.
+//! read_to_string читает целый UTF-8 файл даже для получения только
+//! метаданных. При ошибке чтения файл пропускается.
+//! Если имя не извлечено, file_stem даёт имя без расширения;
+//! to_str возвращает Option, а fallback — "unknown".
+//! Эти проверки не ограничивают размер и не устанавливают
+//! доверенность файла или целевого объекта символической ссылки.
+//!
+//! ## Приоритеты областей
+//!
+//! discover_prompts сначала ищет git root, затем .shai/prompts.
+//! Глобальная область находится в HOME/.config/shai/prompts:
+//! в этом коде XDG_CONFIG_HOME не учитывается.
+//! HashSet<String> хранит имена, уже обнаруженные в проекте.
+//! Глобальный промпт с совпадающим именем пропускается.
+//! Однако проектные промпты добавляются без проверки результата
+//! seen_names.insert: одинаковые проектные имена могут повторяться.
+//! Порядок read_dir не сортируется, а последующий find выберет
+//! первое совпадение. Неоднозначность внутри проекта не разрешается
+//! явным правилом. При отсутствии git root проектная область
+//! не обнаруживается через текущий каталог.
+//!
+//! ## Сохранение и загрузка
+//!
+//! active_prompts_path возвращает Option<PathBuf> для файла
+//! active_prompts.json под домашним каталогом. ? над Option
+//! прерывает построение пути при отсутствии HOME.
+//! save_active_prompts принимает &[String] — заимствованный срез
+//! имён. ok_or_else превращает None в io::ErrorKind::NotFound.
+//! create_dir_all создаёт каталог, to_string_pretty сериализует
+//! список, map_err преобразует ошибку JSON в io::Error.
+//! fs::write заменяет содержимое файла синхронно и не использует
+//! атомарную замену через временный файл.
+//! load_active_prompts_from_disk возвращает пустой Vec при любой
+//! ошибке чтения или JSON; отсутствие выбора и повреждение файла
+//! тем самым неразличимы.
+//!
+//! load_active_prompts повторно обнаруживает файлы, затем в порядке
+//! переданных имён ищет первое соответствие через iter().find().
+//! При успехе чтения тела сохраняет кортеж (name.clone(), body).
+//! Несуществующее имя или ошибка чтения пропускаются.
+//! Активное имя может указывать на изменившийся после выбора файл
+//! или быть затенено одноимённым проектным промптом. Это выбор по
+//! имени, не фиксация доверенного пути, версии или хеша.
+//! Содержимое промпта не проверяется на семантическую безопасность.
+//!
+//! Тесты проверяют удаление frontmatter, обнаружение Markdown и
+//! чтение тела. test_load_active_prompts создаёт временный каталог,
+//! но глобальный discover_prompts() не получает этот каталог
+//! аргументом и не перенастраивается в самом тесте. Поэтому тест
+//! зависит от внешнего окружения, а его fixture не гарантирует
+//! обнаружение файла. В этом проходе тесты не выполнялись.
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Metadata extracted from a prompt file's frontmatter.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Метаданные обнаруженного файла, не снимок его содержимого.
 pub struct PromptInfo {
     /// Prompt name (from frontmatter `name` or file stem)
     pub name: String,
@@ -31,6 +111,7 @@ fn parse_prompt_frontmatter(content: &str) -> Option<(String, String)> {
 
 /// Strip the frontmatter block from a prompt file content, returning only the body.
 pub fn strip_frontmatter(content: &str) -> String {
+    // Заимствуем текст после начальных пробелов без копирования.
     let trimmed = content.trim_start();
     if !trimmed.starts_with("---") {
         return content.to_string();
@@ -42,6 +123,7 @@ pub fn strip_frontmatter(content: &str) -> String {
         None => return content.to_string(),
     };
 
+    // Пропускаем четыре ASCII-байта: LF и три дефиса.
     let body_start = end + 4; // skip "\n---"
     let body = &rest[body_start..];
     body.trim_start_matches('\n').to_string()
@@ -52,11 +134,13 @@ pub fn strip_frontmatter(content: &str) -> String {
 fn discover_prompts_in_dir(dir: &Path) -> Vec<PromptInfo> {
     let mut prompts = Vec::new();
 
+    // Ошибка открытия каталога представляется пустым результатом.
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return prompts,
     };
 
+    // Пропускаем ошибки отдельных записей итератора.
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -69,6 +153,7 @@ fn discover_prompts_in_dir(dir: &Path) -> Vec<PromptInfo> {
                 Err(_) => continue,
             };
 
+            // При отсутствии метаданных используем имя файла.
             let (name, description) = match parse_prompt_frontmatter(&content) {
                 Some(parsed) => parsed,
                 None => {
@@ -99,6 +184,7 @@ fn discover_prompts_in_dir(dir: &Path) -> Vec<PromptInfo> {
 /// Project-local prompts take precedence (they shadow global prompts with the same name).
 pub fn discover_prompts() -> Vec<PromptInfo> {
     let mut prompts = Vec::new();
+    // Множество имён для приоритета между областями.
     let mut seen_names = std::collections::HashSet::new();
 
     // Project-local prompts first (higher priority)
@@ -106,6 +192,7 @@ pub fn discover_prompts() -> Vec<PromptInfo> {
     if let Some(root) = git_root {
         let project_prompts_dir = root.join(".shai").join("prompts");
         for prompt in discover_prompts_in_dir(&project_prompts_dir) {
+            // Результат insert здесь игнорируется: дубли проекта не отбрасываются.
             seen_names.insert(prompt.name.clone());
             prompts.push(prompt);
         }
@@ -157,6 +244,7 @@ pub fn save_active_prompts(names: &[String]) -> Result<(), std::io::Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // Сериализуем только активные имена, не тела промптов.
     let content = serde_json::to_string_pretty(names)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
     std::fs::write(&path, content)?;
@@ -170,6 +258,7 @@ pub fn load_active_prompts_from_disk() -> Vec<String> {
         None => return Vec::new(),
     };
     match std::fs::read_to_string(&path) {
+        // Ошибка JSON неотличима от пустого списка.
         Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
         Err(_) => Vec::new(),
     }
@@ -182,6 +271,7 @@ pub fn load_active_prompts(names: &[String]) -> Vec<(String, String)> {
     let mut result = Vec::new();
 
     for name in names {
+        // Первое совпадение имени в заново обнаруженном каталоге.
         if let Some(prompt) = prompts.iter().find(|p| &p.name == name) {
             match load_prompt_body(&prompt.path) {
                 Ok(body) => result.push((name.clone(), body)),
@@ -260,6 +350,7 @@ mod tests {
     }
 
     #[test]
+    // Fixture находится в TempDir, но глобальный поиск не получает этот путь.
     fn test_load_active_prompts() {
         let temp_dir = TempDir::new().unwrap();
         let temp_path = temp_dir.path();
