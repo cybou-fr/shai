@@ -1,3 +1,48 @@
+//! # Урок 33. Журнал операций, HashSet, RwLock и mem::take
+//!
+//! FsOperation — запись вида операция + путь + время UTC.
+//! FsOperationType — enum без полезной нагрузки: Read, Write, Edit, MultiEdit.
+//! Serialize/Deserialize позволяют сохранять представление этих типов,
+//! но сам FsOperationLog держит журнал в памяти, не записывает его на диск.
+//!
+//! Три коллекции решают разные задачи: Vec<FsOperation> хранит историю,
+//! HashSet<String> хранит уникальные текстовые пути прочитанных файлов,
+//! Vec<String> хранит пути правок для следующей проверки. HashSet удобен
+//! для проверки принадлежности; он не сохраняет порядок вставки.
+//! RwLock из Tokio допускает несколько читателей либо одного писателя.
+//! Методы принимают &self, но могут менять содержимое через write guard:
+//! это внутренняя изменяемость, контролируемая блокировкой.
+//!
+//! log_operation создаёт запись с Utc::now(), затем обновляет коллекции.
+//! Фигурные скобки ограничивают lifetime локального guard: после выхода
+//! из блока блокировка освобождается. Три коллекции имеют отдельные
+//! блокировки, поэтому журнал и индексы не образуют единую транзакцию.
+//! Write записывается в operations, но здесь не добавляется в edited_files:
+//! проверку после записи нужно рассматривать отдельно.
+//!
+//! validate_edit_permission проверяет, встречался ли именно переданный
+//! текстовый путь в read_files. Это требование «сначала прочитай», а не
+//! авторизация ОС, не проверка полного чтения и не проверка актуальности
+//! содержимого. Канонизация пути здесь не выполняется; различные записи
+//! одного пути могут иметь разную историю. Успешная проверка не гарантирует,
+//! что файл не изменился между чтением и редактированием (TOCTOU).
+//!
+//! drain_edited_files использует std::mem::take: заменяет Vec пустым
+//! Default::default() и возвращает прежний Vec во владение вызывающего.
+//! Это не clone и не последовательный вызов remove. Повторный drain
+//! без новых правок возвращает пустой список.
+//!
+//! get_file_operations фильтрует ссылки и клонирует совпавшие записи;
+//! get_all_operations и get_read_files возвращают снимки коллекций.
+//! get_summary считает количество событий каждого типа и уникальных
+//! прочитанных путей. Это не число уникальных изменённых файлов.
+//! clear освобождает элементы всех трёх коллекций по отдельности.
+//! История операций не имеет явного лимита размера в данном файле.
+//!
+//! Тесты проверяют пустой журнал, read-before-edit, накопление операций,
+//! сводку и очистку. Они вызывают log_operation напрямую, поэтому
+//! не доказывают, что реальная файловая операция действительно произошла.
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -5,6 +50,7 @@ use tokio::sync::RwLock;
 
 /// Represents a file system operation
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Одна запись хранит данные события, а не файловый дескриптор.
 pub struct FsOperation {
     pub operation_type: FsOperationType,
     pub file_path: String,
@@ -22,6 +68,7 @@ pub enum FsOperationType {
 
 /// Shared log for tracking file system operations
 #[derive(Debug)]
+// Три отдельные блокировки, три представления истории.
 pub struct FsOperationLog {
     operations: RwLock<Vec<FsOperation>>,
     read_files: RwLock<HashSet<String>>, // Tracks which files have been read
@@ -40,6 +87,7 @@ impl FsOperationLog {
 
     /// Log a file operation
     pub async fn log_operation(&self, operation_type: FsOperationType, file_path: String) {
+        // clone сохраняет локальные значения для последующего обновления индексов.
         let operation = FsOperation {
             operation_type: operation_type.clone(),
             file_path: file_path.clone(),
@@ -48,11 +96,13 @@ impl FsOperationLog {
 
         // Add to operations log
         {
+            // Guard освободится на закрывающей фигурной скобке.
             let mut ops = self.operations.write().await;
             ops.push(operation);
         }
 
         // If it's a read operation, track it in read_files
+        // HashSet дедуплицирует текстовые пути, но не физические файлы.
         if operation_type == FsOperationType::Read {
             let mut read_files = self.read_files.write().await;
             read_files.insert(file_path);
@@ -66,11 +116,13 @@ impl FsOperationLog {
 
     /// Check if a file has been read (required before edit/multiedit)
     pub async fn has_been_read(&self, file_path: &str) -> bool {
+        // Shared guard разрешает чтение без изменения множества.
         let read_files = self.read_files.read().await;
         read_files.contains(file_path)
     }
 
     /// Validate that a file can be edited (must have been read first)
+    // Локальный инвариант read-before-edit, не системная авторизация.
     pub async fn validate_edit_permission(&self, file_path: &str) -> Result<(), String> {
         if !self.has_been_read(file_path).await {
             return Err(format!(
@@ -85,6 +137,7 @@ impl FsOperationLog {
     /// Used by the verification system to know which files were touched.
     pub async fn drain_edited_files(&self) -> Vec<String> {
         let mut edited = self.edited_files.write().await;
+        // Переносим прежний Vec, заменяя его пустым Vec по Default.
         std::mem::take(&mut *edited)
     }
 
@@ -94,6 +147,7 @@ impl FsOperationLog {
         operations
             .iter()
             .filter(|op| op.file_path == file_path)
+            // Превращаем заимствованные записи в независимые значения.
             .cloned()
             .collect()
     }
@@ -127,6 +181,7 @@ impl FsOperationLog {
     }
 
     /// Get summary statistics
+    // Сводка считается из текущих коллекций, а не хранится как отдельный счётчик.
     pub async fn get_summary(&self) -> FsOperationSummary {
         let operations = self.operations.read().await;
         let read_files = self.read_files.read().await;
@@ -136,6 +191,7 @@ impl FsOperationLog {
         let mut edit_count = 0;
         let mut multiedit_count = 0;
 
+        // Сопоставляем тип каждой операции и увеличиваем соответствующий счётчик.
         for op in operations.iter() {
             match op.operation_type {
                 FsOperationType::Read => read_count += 1,

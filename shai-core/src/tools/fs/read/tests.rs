@@ -1,3 +1,34 @@
+//! # Урок 37. Тестирование чтения и пакетных ошибок
+//!
+//! TempDir владеет временным каталогом и удаляет его при Drop.
+//! path() возвращает &Path, join создаёт новый PathBuf, который можно
+//! передать fs::write по ссылке. to_string_lossy преобразует путь
+//! в текст с заменой недопустимых UTF-8 последовательностей, если нужно.
+//! Это удобно для тестов, но не гарантирует точное обратное
+//! преобразование произвольного системного пути.
+//!
+//! Тест создания проверяет имя, описание и метку Read.
+//! Асинхронные тесты используют #[tokio::test]; вызов execute принимает
+//! типизированные параметры и None вместо токена отмены.
+//! match по ToolResult исчерпывает Success, Error и Denied.
+//! panic! помечает неожиданный вариант как ошибку теста.
+//!
+//! Диапазон 1..=20 включает обе границы; map создаёт строки,
+//! collect::<Vec<_>>() собирает их, join добавляет разделитель.
+//! Тест диапазона проверяет, что offset=5 и limit=6 возвращают строки
+//! с 5-й по 10-ю включительно, плюс служебные строки вывода.
+//! Это проверка конкретной ASCII-выборки, не всех случаев Unicode.
+//!
+//! Проверки отсутствующего файла и смешанного пакета демонстрируют
+//! разницу ошибки файла в тексте и Error всего инструмента.
+//! Пустой список должен давать Error. Тест нескольких файлов проверяет
+//! наличие результатов обоих файлов. Два последних теста фиксируют
+//! настройки исключений поиска и размер кэша чтения.
+//! Они не проверяют сам алгоритм кэширования.
+//!
+//! Запуск: cargo test -p shai-core read. Не путать успешное выполнение
+//! тестового сценария и полное покрытие пограничных случаев.
+
 use super::read::ReadTool;
 use super::structs::{ReadFileSpec, ReadToolParams};
 use crate::tools::{FsOperationLog, Tool, ToolCapability};
@@ -7,6 +38,7 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 #[test]
+// Проверка публичного описания и capability.
 fn test_read_tool_creation() {
     let log = Arc::new(FsOperationLog::new());
     let tool = ReadTool::new(log);
@@ -69,6 +101,7 @@ async fn test_read_tool_line_range_reading() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let temp_path = temp_dir.path();
 
+    // Включительный диапазон и построение синтетического тестового текста.
     let test_content = (1..=20)
         .map(|i| format!("Line {}: Content for line {}", i, i))
         .collect::<Vec<_>>()
@@ -126,6 +159,7 @@ async fn test_read_tool_line_range_reading() {
 }
 
 #[tokio::test]
+// Отсутствие файла должно быть сообщено, даже если пакет имеет статус Success.
 async fn test_read_tool_nonexistent_file() {
     let log = Arc::new(FsOperationLog::new());
     let read_tool = ReadTool::new(log);
@@ -213,6 +247,7 @@ async fn test_read_tool_multi_file() {
 }
 
 #[tokio::test]
+// Частичный успех: один файл существует, второй отсутствует.
 async fn test_read_tool_mixed_existence() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let file_a = temp_dir.path().join("exists.txt");

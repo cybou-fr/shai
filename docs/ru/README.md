@@ -54,6 +54,22 @@ limitations under the License.
 
 Практика: проследить безвредный вызов от JSON до ToolResult и соответствующего события. Сопоставить типизированные параметры со сгенерированной схемой. Различать capability, фактическое разрешение и изоляцию ОС. Проверить тестами инварианты отмены и ограничения ресурсов; документационный проход не изменяет исполняемый код.
 
+## Часть V. Файловая система: чтение, запись и журнал
+
+31. [Структура fs](../../shai-core/src/tools/fs/mod.rs): назначение подсистем.
+32. [Хеширование строк](../../shai-core/src/tools/fs/hash.rs): FNV-1a, XOR, переполнение, hex, коллизии.
+33. [Журнал операций](../../shai-core/src/tools/fs/operation_log.rs): HashSet, RwLock, guards, mem::take.
+34. [Модуль чтения](../../shai-core/src/tools/fs/read/mod.rs).
+35. [Контракт Read](../../shai-core/src/tools/fs/read/structs.rs): Option, serde, пагинация.
+36. [Чтение файлов](../../shai-core/src/tools/fs/read/read.rs): Path, BufReader, UTF-8, outline, ошибки пакета.
+37. [Тесты Read](../../shai-core/src/tools/fs/read/tests.rs): временные каталоги и диапазоны.
+38. [Модуль записи](../../shai-core/src/tools/fs/write/mod.rs).
+39. [Контракт Write](../../shai-core/src/tools/fs/write/structs.rs): String, Vec, владение.
+40. [Запись файлов](../../shai-core/src/tools/fs/write/write.rs): создание каталогов, preview, перезапись, частичный отказ.
+41. [Тесты Write](../../shai-core/src/tools/fs/write/tests.rs): проверка реального содержимого.
+
+Практика: создать временный учебный файл, прочитать несколько строк, сравнить идентификаторы строк после изменения текста, изучить записи журнала и различие между предварительным просмотром и исполнением. Отдельно проверить, что лимит отображения не равен лимиту памяти, а последовательность проверок не является транзакцией. Наблюдения об ограничениях предназначены для будущих тестов; логика исходников не изменена.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -69,7 +85,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 29. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 40. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -198,27 +214,27 @@ limitations under the License.
 - [ ] [`shai-core/src/tools/fs/find/mod.rs`](../../shai-core/src/tools/fs/find/mod.rs)
 - [ ] [`shai-core/src/tools/fs/find/structs.rs`](../../shai-core/src/tools/fs/find/structs.rs)
 - [ ] [`shai-core/src/tools/fs/find/tests.rs`](../../shai-core/src/tools/fs/find/tests.rs)
-- [ ] [`shai-core/src/tools/fs/hash.rs`](../../shai-core/src/tools/fs/hash.rs)
+- [x] [`shai-core/src/tools/fs/hash.rs`](../../shai-core/src/tools/fs/hash.rs)
 - [ ] [`shai-core/src/tools/fs/ls/ls.rs`](../../shai-core/src/tools/fs/ls/ls.rs)
 - [ ] [`shai-core/src/tools/fs/ls/mod.rs`](../../shai-core/src/tools/fs/ls/mod.rs)
 - [ ] [`shai-core/src/tools/fs/ls/structs.rs`](../../shai-core/src/tools/fs/ls/structs.rs)
 - [ ] [`shai-core/src/tools/fs/ls/tests.rs`](../../shai-core/src/tools/fs/ls/tests.rs)
-- [ ] [`shai-core/src/tools/fs/mod.rs`](../../shai-core/src/tools/fs/mod.rs)
-- [ ] [`shai-core/src/tools/fs/operation_log.rs`](../../shai-core/src/tools/fs/operation_log.rs)
-- [ ] [`shai-core/src/tools/fs/read/mod.rs`](../../shai-core/src/tools/fs/read/mod.rs)
-- [ ] [`shai-core/src/tools/fs/read/read.rs`](../../shai-core/src/tools/fs/read/read.rs)
-- [ ] [`shai-core/src/tools/fs/read/structs.rs`](../../shai-core/src/tools/fs/read/structs.rs)
-- [ ] [`shai-core/src/tools/fs/read/tests.rs`](../../shai-core/src/tools/fs/read/tests.rs)
+- [x] [`shai-core/src/tools/fs/mod.rs`](../../shai-core/src/tools/fs/mod.rs)
+- [x] [`shai-core/src/tools/fs/operation_log.rs`](../../shai-core/src/tools/fs/operation_log.rs)
+- [x] [`shai-core/src/tools/fs/read/mod.rs`](../../shai-core/src/tools/fs/read/mod.rs)
+- [x] [`shai-core/src/tools/fs/read/read.rs`](../../shai-core/src/tools/fs/read/read.rs)
+- [x] [`shai-core/src/tools/fs/read/structs.rs`](../../shai-core/src/tools/fs/read/structs.rs)
+- [x] [`shai-core/src/tools/fs/read/tests.rs`](../../shai-core/src/tools/fs/read/tests.rs)
 - [ ] [`shai-core/src/tools/fs/symbol/highlight_registry.rs`](../../shai-core/src/tools/fs/symbol/highlight_registry.rs)
 - [ ] [`shai-core/src/tools/fs/symbol/mod.rs`](../../shai-core/src/tools/fs/symbol/mod.rs)
 - [ ] [`shai-core/src/tools/fs/symbol/outline.rs`](../../shai-core/src/tools/fs/symbol/outline.rs)
 - [ ] [`shai-core/src/tools/fs/symbol/registry.rs`](../../shai-core/src/tools/fs/symbol/registry.rs)
 - [ ] [`shai-core/src/tools/fs/tests.rs`](../../shai-core/src/tools/fs/tests.rs)
 - [ ] [`shai-core/src/tools/fs/verification.rs`](../../shai-core/src/tools/fs/verification.rs)
-- [ ] [`shai-core/src/tools/fs/write/mod.rs`](../../shai-core/src/tools/fs/write/mod.rs)
-- [ ] [`shai-core/src/tools/fs/write/structs.rs`](../../shai-core/src/tools/fs/write/structs.rs)
-- [ ] [`shai-core/src/tools/fs/write/tests.rs`](../../shai-core/src/tools/fs/write/tests.rs)
-- [ ] [`shai-core/src/tools/fs/write/write.rs`](../../shai-core/src/tools/fs/write/write.rs)
+- [x] [`shai-core/src/tools/fs/write/mod.rs`](../../shai-core/src/tools/fs/write/mod.rs)
+- [x] [`shai-core/src/tools/fs/write/structs.rs`](../../shai-core/src/tools/fs/write/structs.rs)
+- [x] [`shai-core/src/tools/fs/write/tests.rs`](../../shai-core/src/tools/fs/write/tests.rs)
+- [x] [`shai-core/src/tools/fs/write/write.rs`](../../shai-core/src/tools/fs/write/write.rs)
 - [ ] [`shai-core/src/tools/highlight.rs`](../../shai-core/src/tools/highlight.rs)
 - [ ] [`shai-core/src/tools/mcp/mcp.rs`](../../shai-core/src/tools/mcp/mcp.rs)
 - [ ] [`shai-core/src/tools/mcp/mcp_config.rs`](../../shai-core/src/tools/mcp/mcp_config.rs)

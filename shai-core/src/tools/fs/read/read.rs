@@ -1,3 +1,71 @@
+//! # Урок 36. Чтение файлов: Path, BufReader, UTF-8 и ограничение вывода
+//!
+//! ReadTool хранит общие Arc журнала операций и реестра языков.
+//! new создаёт реестр и паникует при ошибке его инициализации,
+//! with_language_registry позволяет передать уже созданный экземпляр.
+//! Clone копирует дескрипторы Arc, а не всю историю и реестр.
+//!
+//! ## Проверка бинарного формата
+//!
+//! Path::new создаёт заимствованное представление пути, extension()
+//! возвращает Option<&OsStr>, to_str() может вернуть None, если
+//! представление расширения не является корректным UTF-8.
+//! and_then объединяет две операции, каждая из которых может не дать
+//! значения. Сначала проверяется список известных бинарных расширений,
+//! затем читается образец до 4096 байтов. Нулевой байт или доля
+//! определённых управляющих байтов больше 30% классифицирует файл
+//! как бинарный. Это эвристика, не универсальная проверка формата:
+//! ошибка открытия или чтения образца здесь трактуется как отсутствие
+//! признаков бинарного файла, а не успешное чтение.
+//!
+//! ## Чтение и представление
+//!
+//! При outline и наличии языковой конфигурации весь текст читается
+//! fs::read_to_string и передаётся анализатору символов. Такой путь
+//! не использует ограничения построчного вывода ниже. При неподдерживаемом
+//! языке функция продолжает обычное чтение.
+//!
+//! BufReader буферизует синхронный файловый ввод-вывод. lines() возвращает
+//! итератор Result<String, io::Error>, убирающий разделители строк.
+//! enumerate добавляет индекс с нуля, +1 переводит его в пользовательскую
+//! нумерацию. offset нормализуется минимум до 1, limit по умолчанию 2000.
+//! usize — размер машинного слова. Оператор ? возвращает ошибку чтения
+//! или недопустимого UTF-8, когда обрабатывается соответствующая строка.
+//!
+//! Vec<(u32, String, String)> хранит номер, полный оригинал и отображаемую
+//! строку. Это различие необходимо, чтобы compute_line_hash использовал
+//! исходные байты, даже когда текст для модели сокращён.
+//! String::len считает байты, chars().take(...) выбирает Unicode scalar
+//! values; текущая проверка длины и само сокращение используют разные
+//! единицы. MAX_BYTES учитывает только длину display, без префиксов,
+//! разделителей и финального сообщения. Это ограничение размера
+//! отображения, а не строгий предел памяти или всего ответа:
+//! длинные исходные строки всё равно читаются полностью.
+//! total_lines отражает число просмотренных строк до выхода из цикла,
+//! поэтому при раннем break не обязательно равно полной длине файла.
+//! Эти особенности полезно проверять тестами пагинации и Unicode.
+//!
+//! ## Пакетное чтение
+//!
+//! execute проверяет непустой список, для каждого пути проверяет
+//! существование, тип файла и эвристику бинарности. Ошибка отдельного
+//! файла добавляется в текст и не останавливает обработку остальных.
+//! Успешное чтение фиксируется в журнале, в том числе outline.
+//! Непустой пакет возвращает ToolResult::Success даже при отдельных
+//! ошибках, включая случай без успешно прочитанных файлов.
+//! Метаданные file_count учитывают успешные чтения, total_lines считает
+//! строки сформированного представления, а не только исходного текста.
+//!
+//! std::fs и BufReader синхронны, хотя execute объявлен async:
+//! само слово async не делает дисковые операции неблокирующими.
+//! Проверки путей не устанавливают границу рабочего каталога.
+//! Для надёжности и безопасности нужно отдельно анализировать лимиты
+//! ресурсов, ссылки, конкурентные изменения и доверие к данным файла.
+//!
+//! Встроенные тесты проверяют схему, хеш полного оригинала при обрезке,
+//! пустой файл и недопустимый диапазон. Дополнительные сценарии —
+//! в соседнем tests.rs.
+
 use super::super::{FsOperationLog, FsOperationType};
 use super::structs::{ReadFileSpec, ReadToolParams};
 use crate::tools::fs::hash::compute_line_hash;
@@ -10,6 +78,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::Arc;
 
+// Константы управляют объёмом отображения, а не правами доступа.
 const DEFAULT_READ_LIMIT: u32 = 2000;
 const MAX_LINE_LENGTH: usize = 2000;
 const MAX_BYTES: usize = 50 * 1024;
@@ -24,6 +93,7 @@ const BINARY_EXTENSIONS: &[&str] = &[
 ];
 
 #[derive(Clone)]
+// Два разделяемых ресурса; Arc допускает дешёвое клонирование дескрипторов.
 pub struct ReadTool {
     operation_log: Arc<FsOperationLog>,
     language_registry: Arc<LanguageRegistry>,
@@ -31,6 +101,7 @@ pub struct ReadTool {
 
 impl ReadTool {
     pub fn new(operation_log: Arc<FsOperationLog>) -> Self {
+        // Реестр создаётся заранее; ошибка инициализации в этом конструкторе вызывает panic.
         let language_registry = Arc::new(LanguageRegistry::new().unwrap_or_else(|e| {
             tracing::error!("Failed to initialize language registry: {}", e);
             panic!("Failed to initialize language registry: {}", e)
@@ -51,6 +122,7 @@ impl ReadTool {
         }
     }
 
+    // Эвристическое распознавание формата по расширению и образцу.
     fn is_binary_file(path: &str) -> bool {
         if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
             let ext_lower = format!(".{}", ext.to_lowercase());
@@ -65,6 +137,7 @@ impl ReadTool {
         };
         let mut reader = io::BufReader::new(file);
         let mut buf = vec![0u8; BINARY_SAMPLE_SIZE];
+        // При ошибке образец считается пустым: это не доказательство текстового формата.
         let n = reader.read(&mut buf).unwrap_or(0);
         if n == 0 {
             return false;
@@ -72,6 +145,7 @@ impl ReadTool {
 
         let sample = &buf[..n];
         let mut non_printable = 0;
+        // Шаблон &b копирует u8 из заимствованного элемента.
         for &b in sample {
             if b == 0 {
                 return true;
@@ -80,11 +154,13 @@ impl ReadTool {
                 non_printable += 1;
             }
         }
+        // Приведение к f64 нужно для дробной доли, а не целочисленного деления.
         (non_printable as f64 / n as f64) > 0.3
     }
 
     fn read_file_content(&self, params: &ReadFileSpec) -> io::Result<String> {
         // If outline mode is requested, try to produce a symbol outline
+        // Поддерживаемый outline использует отдельный путь чтения целого текста.
         if params.outline {
             if let Some(config) = self.language_registry.config_for_path(&params.path) {
                 let content = fs::read_to_string(&params.path)?;
@@ -94,6 +170,7 @@ impl ReadTool {
             // Fall through to normal read if language is unsupported
         }
 
+        // Подставляем default, нормализуем ноль и переводим тип индекса.
         let offset = params.offset.unwrap_or(1).max(1) as usize;
         let limit = params.limit.unwrap_or(DEFAULT_READ_LIMIT) as usize;
 
@@ -101,10 +178,12 @@ impl ReadTool {
         let reader = BufReader::new(file);
 
         // (line number, original content, display content)
+        // Храним оригинал отдельно от представления, которое увидит модель.
         let mut lines: Vec<(u32, String, String)> = Vec::new();
         let mut total_lines = 0usize;
         let mut bytes_written = 0usize;
 
+        // enumerate добавляет индекс с нуля; Result строки обрабатывается ниже.
         for (i, line_result) in reader.lines().enumerate() {
             let line_num = i as u32 + 1;
             total_lines = line_num as usize;
@@ -116,6 +195,7 @@ impl ReadTool {
                 break;
             }
 
+            // Ошибка чтения/UTF-8 становится ошибкой всего read_file_content.
             let line = line_result?;
             let display = if line.len() > MAX_LINE_LENGTH {
                 format!(
@@ -127,6 +207,7 @@ impl ReadTool {
                 line.clone()
             };
 
+            // len измеряет байты отображения, не длину исходной строки.
             let line_size = display.len();
             if bytes_written + line_size > MAX_BYTES && !lines.is_empty() {
                 break;
@@ -156,6 +237,7 @@ impl ReadTool {
             .map(|(line_num, original, display)| {
                 // Hash the full original line so hash-anchored edits work
                 // even when the displayed text is truncated
+                // Идентификатор относится к полной строке, а не к сокращённому выводу.
                 let hash = compute_line_hash(original);
                 format!("{:4}: {} {}", line_num, hash, display)
             })
@@ -163,6 +245,7 @@ impl ReadTool {
             .join("\n");
 
         // Add truncation footer
+        // Пустой результат обработан выше, поэтому вычитание единицы допустимо.
         let last_line = offset + lines.len() - 1;
         let truncated = lines.len() == limit || (lines.len() as u32) < total_lines as u32;
         if truncated {
@@ -236,6 +319,7 @@ impl ReadTool {
         let mut total_lines = 0usize;
         let mut file_count = 0usize;
 
+        // Итерируемся по ссылкам, не потребляя весь Vec параметров.
         for file_spec in &params.files {
             let path = Path::new(&file_spec.path);
 
@@ -263,8 +347,10 @@ impl ReadTool {
                 continue;
             }
 
+            // Ошибку конкретного файла сохраняем в представлении пакета.
             match self.read_file_content(file_spec) {
                 Ok(content) => {
+                    // Считаем строки форматированного результата, включая служебные.
                     total_lines += content.lines().count();
                     file_count += 1;
                     self.operation_log
@@ -282,6 +368,7 @@ impl ReadTool {
         meta.insert("file_count".to_string(), json!(file_count));
         meta.insert("total_lines".to_string(), json!(total_lines));
 
+        // Статус пакета не гарантирует успешность каждого отдельного чтения.
         ToolResult::Success {
             output: outputs.join("\n\n"),
             metadata: Some(meta),
