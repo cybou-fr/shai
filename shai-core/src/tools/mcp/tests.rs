@@ -1,4 +1,47 @@
+//! # Урок 68. MCP: интеграционные тесты и надёжность проверок
+//!
+//! В этом модуле используются реальные внешние зависимости.
+//! #[tokio::test] создаёт runtime для async-функции.
+//! std::process::Command запускает uvx --version для проверки
+//! доступности программы. output().is_ok() проверяет результат
+//! запуска, но не обязательно нулевой код завершения.
+//! Это синхронный вызов, несмотря на async-контекст тестов.
+//!
+//! is_mcp_server_available использует timeout на HTTP-запрос.
+//! Результат вложенный: Ok(Ok(response)) означает полученный
+//! HTTP-ответ, Ok(Err(...)) — сетевую ошибку без истечения таймера.
+//! В текущем коде .is_ok() проверяет только внешний Result,
+//! поэтому не является строгой проверкой доступности сервера.
+//! Кроме того, probe и HTTP-тест используют разные схемы/пути URL.
+//!
+//! Stdio-тесты пытаются запустить внешний mcp-server-fetch через uvx.
+//! Это может зависеть от наличия программы, пакета и сети;
+//! не следует считать их полностью изолированными unit-тестами.
+//! Проверяются connect, list_tools, поиск имени инструмента,
+//! execute_tool и disconnect. match позволяет различить Ok/Err,
+//! а let _ явно отбрасывает результат очистки.
+//! Успех фабрики проверяет создание трёх объектов, но не соединения.
+//!
+//! HTTP и SSE сценарии похожи на Stdio, но используют локальный
+//! сервер и разные транспорты. Для демонстрации инструменту
+//! передаётся JSON с URL публичного ресурса. json! строит Value,
+//! .iter().find(...) возвращает Option<&McpToolDescription>.
+//! to_lowercase создаёт новую строку для нечувствительного поиска.
+//! Значение TEST_BEARER — тестовая строка, не подтверждение
+//! наличия действующего токена.
+//!
+//! Критически важно различать проверку и демонстрацию: многие
+//! ветви печатают ошибку и возвращаются без panic/assert.
+//! Такой тест может быть отмечен успешным даже при отсутствии
+//! сервера или неудаче операции. Напротив, тест недействительной
+//! команды вызывает panic при неожиданном успехе.
+//! Для воспроизводимого тестирования полезны локальные управляемые
+//! серверы, строгие утверждения о результатах, отдельная маркировка
+//! внешних интеграционных сценариев и проверка очистки ресурсов.
+//! Ни эти тесты, ни внешние команды в данном проходе не запускались.
+
 #[cfg(test)]
+// Интеграционные сценарии с зависимостью от реального окружения.
 mod tests {
     use crate::tools::ToolCall;
     use crate::tools::{
@@ -9,11 +52,13 @@ mod tests {
     use tokio;
 
     /// Check if uvx is available on the system
+    // Проверяется успешность системного запуска, не exit status.
     fn is_uvx_available() -> bool {
         Command::new("uvx").arg("--version").output().is_ok()
     }
 
     /// Check if MCP server is running on localhost:8000
+    // is_ok ниже относится к внешнему Result таймера.
     async fn is_mcp_server_available() -> bool {
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
@@ -24,6 +69,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Сценарий взаимодействия с внешним процессом.
     async fn test_mcp_stdio_integration() {
         // Skip test if uvx is not installed
         if !is_uvx_available() {
@@ -117,6 +163,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Отрицательный сценарий: неожиданное подключение вызывает panic.
     async fn test_mcp_stdio_invalid_command() {
         let mut client = StdioClient::new("nonexistent-command".to_string(), vec![]);
 
@@ -128,6 +175,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Конструирование объектов не подтверждает доступность серверов.
     async fn test_mcp_config_factory() {
         // Test stdio config
         let stdio_config = McpConfig::Stdio {
@@ -156,6 +204,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Реальное соединение с настроенным локальным HTTP endpoint.
     async fn test_mcp_http_integration() {
         // Skip test if no MCP server is running on localhost:8000
         if !is_mcp_server_available().await {
@@ -233,6 +282,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Аналогичный сценарий с транспортом SSE.
     async fn test_mcp_sse_integration() {
         // Skip test if no MCP server is running on localhost:8000
         if !is_mcp_server_available().await {

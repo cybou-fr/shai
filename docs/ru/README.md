@@ -99,6 +99,19 @@ limitations under the License.
 
 Практика: сравнить полный Read с outline одного учебного Rust-файла, проследить грамматику, query и захваты, затем сопоставить байтовые координаты с номерами строк. Различать CST и семантический анализ компилятора. Изучить автоматическую проверку изменений и причины, по которым отсутствие диагностик не равно доказанному успешному запуску. Отдельно рассмотреть интеграционные тесты и границы их покрытия.
 
+## Часть VIII. MCP, сетевые протоколы и OAuth
+
+61. [MCP: протокол и транспорт](../../shai-core/src/tools/mcp/mod.rs).
+62. [McpClient, адаптер и общее владение](../../shai-core/src/tools/mcp/mcp.rs).
+63. [Конфигурация и срок действия токена](../../shai-core/src/tools/mcp/mcp_config.rs).
+64. [Streamable HTTP и RPC](../../shai-core/src/tools/mcp/mcp_http.rs).
+65. [SSE и поток событий](../../shai-core/src/tools/mcp/mcp_sse.rs).
+66. [Stdio и дочерние процессы](../../shai-core/src/tools/mcp/mcp_stdio.rs).
+67. [OAuth 2.0, PKCE, state и callback](../../shai-core/src/tools/mcp/mcp_oauth.rs).
+68. [Интеграционные тесты MCP](../../shai-core/src/tools/mcp/tests.rs).
+
+Практика: проследить, как фабрика McpConfig создаёт McpClient, как обнаруженные описания становятся AnyTool и как ответ внешнего сервера превращается в ToolResult. Сравнить три транспорта и их границы доверия. Различать RPC-успех, успех удалённой операции, локальное разрешение агента и OAuth-авторизацию. Для OAuth изучить роли, authorization code, PKCE, state, loopback callback и сроки действия токена. Отдельно проверить, что интеграционный тест с ранним return не подтверждает успешность соединения. Исполняемый код не изменён.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -114,7 +127,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 59. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 67. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -265,14 +278,14 @@ limitations under the License.
 - [x] [`shai-core/src/tools/fs/write/tests.rs`](../../shai-core/src/tools/fs/write/tests.rs)
 - [x] [`shai-core/src/tools/fs/write/write.rs`](../../shai-core/src/tools/fs/write/write.rs)
 - [x] [`shai-core/src/tools/highlight.rs`](../../shai-core/src/tools/highlight.rs)
-- [ ] [`shai-core/src/tools/mcp/mcp.rs`](../../shai-core/src/tools/mcp/mcp.rs)
-- [ ] [`shai-core/src/tools/mcp/mcp_config.rs`](../../shai-core/src/tools/mcp/mcp_config.rs)
-- [ ] [`shai-core/src/tools/mcp/mcp_http.rs`](../../shai-core/src/tools/mcp/mcp_http.rs)
-- [ ] [`shai-core/src/tools/mcp/mcp_oauth.rs`](../../shai-core/src/tools/mcp/mcp_oauth.rs)
-- [ ] [`shai-core/src/tools/mcp/mcp_sse.rs`](../../shai-core/src/tools/mcp/mcp_sse.rs)
-- [ ] [`shai-core/src/tools/mcp/mcp_stdio.rs`](../../shai-core/src/tools/mcp/mcp_stdio.rs)
-- [ ] [`shai-core/src/tools/mcp/mod.rs`](../../shai-core/src/tools/mcp/mod.rs)
-- [ ] [`shai-core/src/tools/mcp/tests.rs`](../../shai-core/src/tools/mcp/tests.rs)
+- [x] [`shai-core/src/tools/mcp/mcp.rs`](../../shai-core/src/tools/mcp/mcp.rs)
+- [x] [`shai-core/src/tools/mcp/mcp_config.rs`](../../shai-core/src/tools/mcp/mcp_config.rs)
+- [x] [`shai-core/src/tools/mcp/mcp_http.rs`](../../shai-core/src/tools/mcp/mcp_http.rs)
+- [x] [`shai-core/src/tools/mcp/mcp_oauth.rs`](../../shai-core/src/tools/mcp/mcp_oauth.rs)
+- [x] [`shai-core/src/tools/mcp/mcp_sse.rs`](../../shai-core/src/tools/mcp/mcp_sse.rs)
+- [x] [`shai-core/src/tools/mcp/mcp_stdio.rs`](../../shai-core/src/tools/mcp/mcp_stdio.rs)
+- [x] [`shai-core/src/tools/mcp/mod.rs`](../../shai-core/src/tools/mcp/mod.rs)
+- [x] [`shai-core/src/tools/mcp/tests.rs`](../../shai-core/src/tools/mcp/tests.rs)
 - [ ] [`shai-core/src/tools/memory/memory.rs`](../../shai-core/src/tools/memory/memory.rs)
 - [ ] [`shai-core/src/tools/memory/mod.rs`](../../shai-core/src/tools/memory/mod.rs)
 - [ ] [`shai-core/src/tools/memory/structs.rs`](../../shai-core/src/tools/memory/structs.rs)
