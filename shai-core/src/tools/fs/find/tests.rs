@@ -1,3 +1,26 @@
+//! # Урок 49. Проверки поискового движка
+//!
+//! Тесты создают временную структуру файлов и вызывают FindTool через
+//! типизированные параметры. Временный каталог живёт до конца теста;
+//! fs::write создаёт подготовленные образцы. Rust-код в строковых
+//! литералах служит данными для поиска, а не отдельными исполняемыми
+//! функциями тестового модуля.
+//!
+//! Content ищет совпадения в строках, Filename — в именах.
+//! Проверка регистра показывает, как флаг запроса меняет совпадения.
+//! При поиске по имени результат декодируется из JSON, чтобы проверить
+//! не только текст, но и структурное поле line_number.
+//! None означает отсутствие номера, а не нулевую строку.
+//!
+//! Тест фильтров разделяет включаемые расширения и исключаемые пути.
+//! Тест regex проверяет поиск семейства имён функций.
+//! Ошибочный шаблон должен возвращать Error, а не panic.
+//! assert! с contains проверяет включение нужного текста и отсутствие
+//! отдельных нежелательных значений; это не полный тест порядка,
+//! потребления памяти или всех вариантов обхода ссылок.
+//! Для изучения контракта сопоставьте эти тесты с FindToolParams
+//! и should_include_file. В текущем проходе тесты не запускались.
+
 use super::find::FindTool;
 use super::structs::{FindToolParams, FindType};
 use crate::tools::Tool;
@@ -13,6 +36,7 @@ async fn test_find_tool_creation() {
 }
 
 #[tokio::test]
+// Готовим файлы с различимым содержимым для проверки поиска.
 async fn test_find_tool_content_search() {
     // Create a temporary directory with test files
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
@@ -123,6 +147,7 @@ fn main() {
 }
 
 #[tokio::test]
+// Проверяем структуру JSON без обязательного номера строки.
 async fn test_find_tool_filename_search() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let temp_path = temp_dir.path();
@@ -188,6 +213,7 @@ async fn test_find_tool_filename_search() {
 }
 
 #[tokio::test]
+// Совмещаем исключение путей и разрешённые расширения.
 async fn test_find_tool_with_filters() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let temp_path = temp_dir.path();
@@ -241,6 +267,7 @@ async fn test_find_tool_with_filters() {
 }
 
 #[tokio::test]
+// Сопоставление семейства имён через регулярное выражение.
 async fn test_find_tool_regex_pattern() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let temp_path = temp_dir.path();
@@ -309,6 +336,7 @@ fn calculate_guest_score() -> u32 {
 }
 
 #[tokio::test]
+// Ошибка компиляции шаблона должна быть управляемой.
 async fn test_find_tool_invalid_regex() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let temp_path = temp_dir.path();

@@ -1,3 +1,22 @@
+//! # Урок 53. Проверки обхода каталогов
+//!
+//! Тесты используют временные файлы и каталоги вместо пользовательских
+//! данных. Проверка capabilities фиксирует единственную метку Read.
+//! #[tokio::test] запускает асинхронный тест, execute возвращает
+//! ToolResult. match различает ожидаемый Success и ошибочные варианты.
+//! assert! проверяет логический результат, assert_eq! — равенство.
+//!
+//! Базовый тест проверяет видимые имена, рекурсивный — наличие записей
+//! из вложенного каталога. Скрытые имена проверяются при двух значениях
+//! show_hidden. long_format должен возвращать имя записи и не падать
+//! при чтении метаданных. Отсутствующий каталог должен дать ошибку.
+//! max_files и max_depth проверяют ограниченный обход на подготовленном
+//! дереве. Эти тесты не доказывают ограничение памяти, корректность
+//! символических ссылок, точность всех Unix-битов или семантику None.
+//! В частности, отдельный тест необходим для расхождения описания
+//! unlimited и фактического fallback в list_directory.
+//! Тесты не запускались в этом документационном проходе.
+
 use super::ls::LsTool;
 use super::structs::LsToolParams;
 use crate::tools::{Tool, ToolCapability};
@@ -51,6 +70,7 @@ async fn test_ls_tool_basic_listing() {
 }
 
 #[tokio::test]
+// Проверяем появление записей из вложенной структуры.
 async fn test_ls_tool_recursive() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let temp_path = temp_dir.path();
@@ -81,6 +101,7 @@ async fn test_ls_tool_recursive() {
 }
 
 #[tokio::test]
+// Один набор данных, два режима видимости скрытых имён.
 async fn test_ls_tool_hidden_files() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let temp_path = temp_dir.path();
@@ -155,6 +176,7 @@ async fn test_ls_tool_long_format() {
 }
 
 #[tokio::test]
+// Неверный путь должен приводить к ошибке инструмента.
 async fn test_ls_tool_nonexistent_directory() {
     let tool = LsTool::new();
     let params = LsToolParams {
@@ -179,6 +201,7 @@ async fn test_ls_tool_nonexistent_directory() {
 }
 
 #[tokio::test]
+// Проверка числа возвращаемых записей, не объёма обхода.
 async fn test_ls_tool_max_files_limit() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let temp_path = temp_dir.path();
@@ -210,6 +233,7 @@ async fn test_ls_tool_max_files_limit() {
 }
 
 #[tokio::test]
+// Проверяем допустимую глубину на небольшом дереве.
 async fn test_ls_tool_max_depth() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let temp_path = temp_dir.path();

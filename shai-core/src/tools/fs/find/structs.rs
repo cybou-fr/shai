@@ -1,7 +1,33 @@
+//! # Урок 47. Типизированный запрос поиска и его результат
+//!
+//! FindToolParams описывает pattern, каталог, фильтры, максимальное
+//! число результатов, чувствительность к регистру, режим, номера
+//! строк и контекст. String владеет данными UTF-8. Option<String>
+//! позволяет не задавать фильтр. Списки расширений и исключений здесь
+//! представлены строками с разделителем-запятой, а не Vec<String>.
+//! Их разбор выполняется в find.rs.
+//!
+//! serde(default) для bool даёт false, а для Option — None.
+//! Именованные функции default_max_results, default_find_type и
+//! default_show_line_numbers задают 100, Content и true соответственно.
+//! Они применяются при десериализации отсутствующего поля.
+//! FindType — enum Content/Filename/Both; serde(rename_all = "lowercase")
+//! задаёт внешние JSON-имена content, filename, both. Это не три
+//! произвольные строки, поэтому неизвестный режим не проходит
+//! обычную десериализацию этого enum.
+//!
+//! SearchResult содержит путь, необязательный номер и текст строки,
+//! векторы контекста и строковый match_type. Для совпадения по имени
+//! номер и содержимое могут отсутствовать. Vec хранит порядок строк.
+//! Serialize/Deserialize преобразуют записи в JSON и обратно;
+//! JsonSchema на параметрах описывает контракт модели, но не гарантирует
+//! существование каталога, корректность regex или разумный объём запроса.
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+// Тип входного JSON; исполнение проверяет смысл значений отдельно.
 pub struct FindToolParams {
     /// The pattern to search for (supports regex)
     pub pattern: String,
@@ -37,6 +63,7 @@ pub struct FindToolParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 #[schemars(inline)]
+// Закрытый набор режимов; serde задаёт внешнее написание.
 pub enum FindType {
     Content,
     Filename,
@@ -54,6 +81,7 @@ fn default_show_line_numbers() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Отсутствие номера строки допустимо для совпадения по имени.
 pub struct SearchResult {
     pub file_path: String,
     pub line_number: Option<u32>,

@@ -70,6 +70,23 @@ limitations under the License.
 
 Практика: создать временный учебный файл, прочитать несколько строк, сравнить идентификаторы строк после изменения текста, изучить записи журнала и различие между предварительным просмотром и исполнением. Отдельно проверить, что лимит отображения не равен лимиту памяти, а последовательность проверок не является транзакцией. Наблюдения об ограничениях предназначены для будущих тестов; логика исходников не изменена.
 
+## Часть VI. Редактирование, поиск и обход каталогов
+
+42. [Модуль Edit](../../shai-core/src/tools/fs/edit/mod.rs).
+43. [Контракт правок: serde, Option и режимы](../../shai-core/src/tools/fs/edit/structs.rs).
+44. [Редактор: diff, хеш-якоря, staging и запись](../../shai-core/src/tools/fs/edit/edit.rs).
+45. [Тесты Edit: preview, ошибки и пакетная подготовка](../../shai-core/src/tools/fs/edit/tests.rs).
+46. [Модуль Find](../../shai-core/src/tools/fs/find/mod.rs).
+47. [Контракт поиска: enum и JSON](../../shai-core/src/tools/fs/find/structs.rs).
+48. [Поиск: regex, обход, фильтры, контекст](../../shai-core/src/tools/fs/find/find.rs).
+49. [Тесты Find: режимы, фильтры и ошибки regex](../../shai-core/src/tools/fs/find/tests.rs).
+50. [Модуль Ls](../../shai-core/src/tools/fs/ls/mod.rs).
+51. [Контракт обхода и метаданные](../../shai-core/src/tools/fs/ls/structs.rs).
+52. [Обход дерева: рекурсия, права Unix, ограничения](../../shai-core/src/tools/fs/ls/ls.rs).
+53. [Тесты Ls: глубина, лимиты и скрытые записи](../../shai-core/src/tools/fs/ls/tests.rs).
+
+Практика: на временном дереве файлов сопоставить обычную замену и замену по хешу, проверить preview, сравнить diff с фактическим содержимым. Затем проследить regex-поиск и рекурсивное перечисление. Различать предварительную валидацию и атомарную запись, ограничения вывода и ограничения ресурсов, текстовые Unix-права и фактическую авторизацию. Наблюдения о расхождениях контракта с реализацией требуют отдельных тестов; исполняемый код сохранён.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -85,7 +102,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 40. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 52. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -206,19 +223,19 @@ limitations under the License.
 - [ ] [`shai-core/src/tools/fetch/structs.rs`](../../shai-core/src/tools/fetch/structs.rs)
 - [ ] [`shai-core/src/tools/fetch/tests.rs`](../../shai-core/src/tools/fetch/tests.rs)
 - [ ] [`shai-core/src/tools/frontmatter.rs`](../../shai-core/src/tools/frontmatter.rs)
-- [ ] [`shai-core/src/tools/fs/edit/edit.rs`](../../shai-core/src/tools/fs/edit/edit.rs)
-- [ ] [`shai-core/src/tools/fs/edit/mod.rs`](../../shai-core/src/tools/fs/edit/mod.rs)
-- [ ] [`shai-core/src/tools/fs/edit/structs.rs`](../../shai-core/src/tools/fs/edit/structs.rs)
-- [ ] [`shai-core/src/tools/fs/edit/tests.rs`](../../shai-core/src/tools/fs/edit/tests.rs)
-- [ ] [`shai-core/src/tools/fs/find/find.rs`](../../shai-core/src/tools/fs/find/find.rs)
-- [ ] [`shai-core/src/tools/fs/find/mod.rs`](../../shai-core/src/tools/fs/find/mod.rs)
-- [ ] [`shai-core/src/tools/fs/find/structs.rs`](../../shai-core/src/tools/fs/find/structs.rs)
-- [ ] [`shai-core/src/tools/fs/find/tests.rs`](../../shai-core/src/tools/fs/find/tests.rs)
+- [x] [`shai-core/src/tools/fs/edit/edit.rs`](../../shai-core/src/tools/fs/edit/edit.rs)
+- [x] [`shai-core/src/tools/fs/edit/mod.rs`](../../shai-core/src/tools/fs/edit/mod.rs)
+- [x] [`shai-core/src/tools/fs/edit/structs.rs`](../../shai-core/src/tools/fs/edit/structs.rs)
+- [x] [`shai-core/src/tools/fs/edit/tests.rs`](../../shai-core/src/tools/fs/edit/tests.rs)
+- [x] [`shai-core/src/tools/fs/find/find.rs`](../../shai-core/src/tools/fs/find/find.rs)
+- [x] [`shai-core/src/tools/fs/find/mod.rs`](../../shai-core/src/tools/fs/find/mod.rs)
+- [x] [`shai-core/src/tools/fs/find/structs.rs`](../../shai-core/src/tools/fs/find/structs.rs)
+- [x] [`shai-core/src/tools/fs/find/tests.rs`](../../shai-core/src/tools/fs/find/tests.rs)
 - [x] [`shai-core/src/tools/fs/hash.rs`](../../shai-core/src/tools/fs/hash.rs)
-- [ ] [`shai-core/src/tools/fs/ls/ls.rs`](../../shai-core/src/tools/fs/ls/ls.rs)
-- [ ] [`shai-core/src/tools/fs/ls/mod.rs`](../../shai-core/src/tools/fs/ls/mod.rs)
-- [ ] [`shai-core/src/tools/fs/ls/structs.rs`](../../shai-core/src/tools/fs/ls/structs.rs)
-- [ ] [`shai-core/src/tools/fs/ls/tests.rs`](../../shai-core/src/tools/fs/ls/tests.rs)
+- [x] [`shai-core/src/tools/fs/ls/ls.rs`](../../shai-core/src/tools/fs/ls/ls.rs)
+- [x] [`shai-core/src/tools/fs/ls/mod.rs`](../../shai-core/src/tools/fs/ls/mod.rs)
+- [x] [`shai-core/src/tools/fs/ls/structs.rs`](../../shai-core/src/tools/fs/ls/structs.rs)
+- [x] [`shai-core/src/tools/fs/ls/tests.rs`](../../shai-core/src/tools/fs/ls/tests.rs)
 - [x] [`shai-core/src/tools/fs/mod.rs`](../../shai-core/src/tools/fs/mod.rs)
 - [x] [`shai-core/src/tools/fs/operation_log.rs`](../../shai-core/src/tools/fs/operation_log.rs)
 - [x] [`shai-core/src/tools/fs/read/mod.rs`](../../shai-core/src/tools/fs/read/mod.rs)

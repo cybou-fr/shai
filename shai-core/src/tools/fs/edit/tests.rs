@@ -1,3 +1,30 @@
+//! # Урок 45. Регрессионное тестирование редактора
+//!
+//! Тесты проверяют интерфейс, обычные замены, preview, пакетные операции,
+//! требование предыдущего чтения, хеш-якоря, diff и журнал проверки.
+//! #[test] регистрирует обычный тест, #[tokio::test] предоставляет
+//! runtime для async-функции. Arc передаёт общий журнал инструментам;
+//! временные каталоги ограничивают побочные эффекты тестового сценария.
+//! assert_eq! сравнивает реальные значения, assert! проверяет условие.
+//!
+//! Проверка preview сопоставляет текст diff с фактическим содержимым
+//! файла на диске: предполагаемое изменение не должно быть записано.
+//! В test_edit_multifile_atomicity ошибка возникает при предварительной
+//! валидации правок. Этот тест доказывает отсутствие записи при такой
+//! ошибке, но не атомарность при сбое I/O во время commit_edit.
+//! Тест непрочитанного файла фиксирует локальный инвариант журнала,
+//! а не проверку прав ОС.
+//!
+//! Хеш-тесты различают первую замену и все совпадения, отсутствие
+//! якоря, несколько файлов и вставку. Сравнение точного содержимого
+//! сильнее проверки одного слова через contains, но не заменяет
+//! проверки всех вариантов перевода строк или одинаковых хешей.
+//! Отдельные проверки diff ищут ANSI-маркеры и текст, а не вычисляют
+//! формально минимальную последовательность изменений.
+//! drain_edited_files проверяет извлечение и опустошение очереди.
+//! Последний тест проверяет значения VerificationConfig, а не запуск
+//! внешнего верификатора. Тесты в этом проходе не запускались.
+
 use super::edit::EditTool;
 use super::structs::{EditOperation, EditToolParams, FileEdit};
 use crate::tools::{FsOperationLog, Tool, ToolCapability};
@@ -59,6 +86,7 @@ async fn test_edit_file_replacement() {
 }
 
 #[tokio::test]
+// Проверяем как предлагаемый diff, так и неизменность файла.
 async fn test_edit_preview_functionality() {
     let dir = tempdir().unwrap();
     let file_path = dir.path().join("test.txt");
@@ -201,6 +229,7 @@ async fn test_edit_multifile_basic() {
 }
 
 #[tokio::test]
+// Сценарий отказа подготовки, не сбоя во время записи.
 async fn test_edit_multifile_atomicity() {
     let dir = tempdir().unwrap();
     let file_a = dir.path().join("a.txt");
@@ -253,6 +282,7 @@ async fn test_edit_multifile_atomicity() {
 }
 
 #[tokio::test]
+// Отказ без записи в журнале прочитанных файлов.
 async fn test_edit_not_read_yet() {
     let dir = tempdir().unwrap();
     let file_a = dir.path().join("a.txt");
@@ -354,6 +384,7 @@ async fn test_hash_anchored_edit_not_found() {
 }
 
 #[tokio::test]
+// Одинаковый якорь может соответствовать нескольким строкам.
 async fn test_hash_anchored_edit_replace_all() {
     let dir = tempdir().unwrap();
     let file_path = dir.path().join("test.py");
@@ -387,6 +418,7 @@ async fn test_hash_anchored_edit_replace_all() {
 }
 
 #[tokio::test]
+// replace_all=false ограничивает правку первым совпадением.
 async fn test_hash_anchored_edit_first_match_only() {
     let dir = tempdir().unwrap();
     let file_path = dir.path().join("test.py");
@@ -554,6 +586,7 @@ fn test_compute_line_hash_consistency() {
 }
 
 #[test]
+// Проверяем форматированный вывод по маркерам и содержимому.
 fn test_myers_diff_algorithm() {
     let log = Arc::new(FsOperationLog::new());
     let tool = EditTool::new(log);
@@ -581,6 +614,7 @@ fn test_myers_diff_no_changes() {
 }
 
 #[tokio::test]
+// Повторное извлечение должно показать опустошённую очередь.
 async fn test_drain_edited_files() {
     let log = FsOperationLog::new();
     log.log_operation(crate::tools::FsOperationType::Edit, "foo.rs".to_string())

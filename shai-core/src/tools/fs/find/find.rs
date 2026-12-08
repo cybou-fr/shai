@@ -1,3 +1,63 @@
+//! # Урок 48. Поиск: regex, обход файлов и контекст
+//!
+//! FindTool хранит default_exclude_patterns. with_exclude_patterns
+//! потребляет mut self и возвращает настроенный экземпляр.
+//! Regex — скомпилированный шаблон; он позволяет многократно проверять
+//! строки без повторной компиляции для каждого файла.
+//!
+//! ## Фильтры
+//!
+//! should_include_file принимает &Path и ссылки на Option<String>.
+//! to_string_lossy создаёт Cow<str>: корректный текст может
+//! заимствоваться, некорректный преобразуется с заменой символов.
+//! Исключения проверяются через contains на всём строковом пути,
+//! не через glob или regex. Встроенные и пользовательские исключения
+//! объединяются логически. Расширения сравниваются с точным текстом,
+//! после split(',') и trim; отсутствие совпадения отклоняет файл.
+//! Фильтр не устанавливает границу доступа ОС.
+//!
+//! ## Поиск по содержимому и имени
+//!
+//! BufReader::lines() выдаёт Result каждой строки. collect::<Result<Vec<_>, _>>()
+//! собирает весь файл в память либо возвращает первую ошибку;
+//! unwrap_or_default при ошибке даёт пустой Vec, теряя диагностику.
+//! Это не потоковый поиск с постоянным объёмом памяти.
+//! pattern.is_match(line) проверяет наличие совпадения, не считает
+//! все совпадения в строке. enumerate нумерует с нуля, +1 — для вывода.
+//! saturating_sub и min ограничивают диапазоны контекста;
+//! [start..line_num] не включает найденную строку, а следующий срез
+//! начинается после неё. to_vec копирует строки контекста.
+//! В search_filename оператор ? над Option возвращает None,
+//! если последний компонент пути отсутствует.
+//!
+//! ## Основной цикл
+//!
+//! execute собирает метаданные и выбирает путь по умолчанию ".".
+//! Флаг (?i) включает поиск без учёта регистра. При whole_word
+//! regex::escape превращает вход в буквальный текст, а границы \b
+//! определяют границы слова по правилам regex. В этом режиме вход
+//! уже не интерпретируется как произвольное регулярное выражение.
+//! Regex::new возвращает Result; синтаксическая ошибка становится
+//! ToolResult::Error с диагностикой.
+//!
+//! WalkDir обходит дерево, follow_links(false) отключает обход ссылок
+//! самим итератором, filter_map(e.ok()) пропускает ошибки обхода.
+//! Проверка is_dir и фильтры применяются после получения записи,
+//! поэтому исключение не обязательно предотвращает обход поддерева.
+//! Открытие файлов и разрешение путей средствами std::fs требуют
+//! отдельного анализа ссылок и границы рабочего каталога.
+//! Content, Filename и Both выбирают разные источники совпадений.
+//! Vec::append переносит элементы другого Vec, оставляя его пустым.
+//! Итог усекается через truncate; это лимит записей, не байтов,
+//! памяти, числа прочитанных файлов или времени работы.
+//!
+//! В описании обещана сортировка по времени изменения, но в этой
+//! реализации сортировки нет; результаты идут в порядке обхода.
+//! Синхронный I/O и сбор всех строк могут нагружать async runtime.
+//! Ошибки открытия и чтения отдельных файлов могут выглядеть как
+//! отсутствие совпадений. Встроенный тест проверяет наличие полей схемы,
+//! а соседний tests.rs — фактические поисковые сценарии.
+
 use super::structs::{FindToolParams, FindType, SearchResult};
 use crate::tools::{tool, ToolResult};
 use regex::Regex;
@@ -36,10 +96,12 @@ impl FindTool {
         include_extensions: &Option<String>,
         exclude_patterns: &Option<String>,
     ) -> bool {
+        // Текстовое представление пути может содержать замену некорректных байтов.
         let path_str = path.to_string_lossy();
 
         // Check default exclude patterns from config
         for pattern in &self.default_exclude_patterns {
+            // Исключение по буквальной подстроке всего пути.
             if path_str.contains(pattern.as_str()) {
                 return false;
             }
@@ -47,6 +109,7 @@ impl FindTool {
 
         // Check per-call exclude patterns
         if let Some(exclude) = exclude_patterns {
+            // split даёт заимствованные сегменты без создания Vec.
             for pattern in exclude.split(',') {
                 let pattern = pattern.trim();
                 if !pattern.is_empty() && path_str.contains(pattern) {
@@ -88,11 +151,13 @@ impl FindTool {
         };
 
         let reader = BufReader::new(file);
+        // Сначала загружаем все строки; ошибка преобразуется в пустой список.
         let lines: Vec<String> = reader
             .lines()
             .collect::<Result<Vec<_>, _>>()
             .unwrap_or_default();
 
+        // Индекс с нуля нужен для безопасных срезов контекста.
         for (line_num, line) in lines.iter().enumerate() {
             if pattern.is_match(line) {
                 let line_number = (line_num + 1) as u32;
@@ -102,9 +167,11 @@ impl FindTool {
                 let mut context_after = Vec::new();
 
                 if context_lines > 0 {
+                    // Левая граница не может стать отрицательной.
                     let start = line_num.saturating_sub(context_lines as usize);
                     let end = std::cmp::min(line_num + context_lines as usize + 1, lines.len());
 
+                    // Копируем только соседние строки, исключая совпавшую.
                     context_before = lines[start..line_num].to_vec();
                     context_after = lines[line_num + 1..end].to_vec();
                 }
@@ -132,6 +199,7 @@ impl FindTool {
     }
 
     fn search_filename(&self, file_path: &Path, pattern: &Regex) -> Option<SearchResult> {
+        // Здесь ? работает с Option, а не Result.
         let filename = file_path.file_name()?.to_string_lossy();
 
         if pattern.is_match(&filename) {
@@ -195,14 +263,17 @@ impl FindTool {
         );
 
         // Create regex pattern
+        // Пустой префикс или встроенный флаг нечувствительности к регистру.
         let regex_flags = if params.case_sensitive { "" } else { "(?i)" };
 
+        // whole_word экранирует пользовательский текст перед построением regex.
         let pattern_str = if params.whole_word {
             format!("{}\\b{}\\b", regex_flags, regex::escape(&params.pattern))
         } else {
             format!("{}{}", regex_flags, params.pattern)
         };
 
+        // Компилируем шаблон один раз; синтаксическая ошибка возвращается явно.
         let pattern = match Regex::new(&pattern_str) {
             Ok(regex) => regex,
             Err(e) => {
@@ -216,6 +287,7 @@ impl FindTool {
         let mut all_results = Vec::new();
 
         // Walk through directory
+        // Обход дерева; ошибки итератора отбрасываются через filter_map.
         for entry in WalkDir::new(search_path)
             .follow_links(false)
             .into_iter()
@@ -229,12 +301,14 @@ impl FindTool {
             }
 
             // Apply file filters
+            // Фильтруем полученный путь, а не обязательно само поддерево.
             if !self.should_include_file(path, &params.include_extensions, &params.exclude_patterns)
             {
                 continue;
             }
 
             // Search based on find_type
+            // Both объединяет два вида записей, не дедуплицируя файл.
             match params.find_type {
                 FindType::Content => {
                     let mut content_results = self.search_file_content(path, &pattern, &params);
@@ -262,6 +336,7 @@ impl FindTool {
         }
 
         // Truncate results to max_results
+        // Ограничиваем число записей, а не суммарный объём JSON.
         all_results.truncate(params.max_results as usize);
 
         meta.insert("results_count".to_string(), json!(all_results.len()));
