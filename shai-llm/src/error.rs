@@ -1,3 +1,57 @@
+//! # Урок 114. Ошибки API, Retry-After и переполнение контекста
+//!
+//! RateLimitedError хранит HTTP status (u16), необязательную Duration
+//! и тело/сообщение ошибки. Это типизированная информация, которую
+//! клиент может извлечь через downcast_ref, в отличие от анализа
+//! только текста. Display задаёт человекочитаемый формат;
+//! impl Error позволяет использовать тип в общем LlmError.
+//! Clone копирует сообщение, Debug может показать его содержимое.
+//! Не все провайдеры сохраняют заголовки ответа: см. chat.rs.
+//!
+//! ## Retry-After
+//!
+//! HTTP-сервер может сообщить, когда повторить запрос.
+//! parse_retry_after обрезает пробелы, затем пытается прочитать u64
+//! секунд. parse::<u64>() явно задаёт целевой тип.
+//! При успехе Duration::from_secs создаёт длительность.
+//! Иначе Chrono пробует разобрать дату в формате RFC 2822.
+//! Для HTTP-date это распространённое представление, но код
+//! не реализует отдельный парсер всех исторических HTTP-date форм.
+//! with_timezone переводит дату в UTC; signed_duration_since
+//! вычисляет знаковую разность с текущим временем.
+//! to_std преобразует положительный интервал в std::time::Duration;
+//! прошлое время даёт Duration::ZERO через unwrap_or.
+//! Системные часы могут изменяться, поэтому абсолютная дата
+//! не равна монотонному таймеру.
+//! Некорректная строка даёт None, отличное от Some(Duration::ZERO).
+//! retry_after_from_headers извлекает заголовок через ? над Option,
+//! преобразует HeaderValue в &str и передаёт парсеру.
+//!
+//! ## Контекстное окно
+//!
+//! describe_context_overflow ищет известные формулировки в lowercase
+//! строке провайдера. В некоторых API ошибка отрицательного max_tokens
+//! связана с исчерпанием окна контекста. Regex извлекает число
+//! из сообщения "got -N". Это оценка из текста сервера,
+//! не самостоятельное измерение токенов.
+//! Переменная overflow_by фактически получается из Option<Option<u64>>:
+//! внешний Some означает распознанную категорию ошибки,
+//! внутренний Some — наличие числовой оценки превышения.
+//! ? снимает внешний Option, возвращая None при неизвестной категории.
+//! match формирует дополнительный текст только при известном числе.
+//!
+//! describe_llm_error использует распознанное сообщение или оригинал.
+//! Распознавание по подстрокам может ошибаться: фраза "context window"
+//! не всегда означает превышение. Функция не сокращает историю,
+//! не повторяет запрос и не проверяет конфигурацию модели.
+//! Она лишь предлагает возможные действия.
+//! Исходная ошибка сохраняется в результате, что полезно для
+//! диагностики, но может раскрывать чувствительные данные.
+//! Тесты проверяют секунды, даты, неправильный ввод, заголовок,
+//! формат Display, распознавание переполнения и обычные ошибки.
+//! Тест даты зависит от текущего времени и допускает небольшой
+//! интервал отклонения. В данном проходе тесты не запускались.
+
 use std::fmt;
 use std::time::Duration;
 
@@ -7,6 +61,7 @@ use std::time::Duration;
 /// `ChatClient`-based providers such as Mistral). Providers going through
 /// `openai_dive` directly cannot surface the header and keep the generic error.
 #[derive(Debug, Clone)]
+// Типизированная ошибка сохраняет HTTP-код и подсказку задержки.
 pub struct RateLimitedError {
     /// HTTP status code (typically 429, 503 or 529).
     pub status: u16,
@@ -44,10 +99,12 @@ impl RateLimitedError {
 pub fn parse_retry_after(raw: &str) -> Option<Duration> {
     let raw = raw.trim();
 
+    // Сначала пробуем относительную длительность в секундах.
     if let Ok(secs) = raw.parse::<u64>() {
         return Some(Duration::from_secs(secs));
     }
 
+    // Иначе трактуем заголовок как абсолютную дату.
     if let Ok(date) = chrono::DateTime::parse_from_rfc2822(raw) {
         let delta = date
             .with_timezone(&chrono::Utc)
@@ -80,6 +137,7 @@ pub fn retry_after_from_headers(headers: &reqwest::header::HeaderMap) -> Option<
 pub fn describe_context_overflow(raw: &str) -> Option<String> {
     let lower = raw.to_lowercase();
 
+    // Внешний Option — распознана ли ошибка, внутренний — числовая оценка.
     let overflow_by = if lower.contains("max_tokens must be at least 1") {
         // vLLM: "max_tokens must be at least 1, got -17032."
         Some(
@@ -99,6 +157,7 @@ pub fn describe_context_overflow(raw: &str) -> Option<String> {
         None
     }?;
 
+    // Не выдумываем число токенов, если его не удалось извлечь.
     let size = match overflow_by {
         Some(n) => format!(" (about {} tokens over the model's limit)", n),
         None => String::new(),

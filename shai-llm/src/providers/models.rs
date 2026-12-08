@@ -1,3 +1,51 @@
+//! # Урок 117. Совместимость каталога моделей: tolerant deserialization
+//!
+//! Разные шлюзы могут возвращать каталог моделей с неполными
+//! метаданными. Строгий общий SDK ожидает определённую структуру;
+//! данный адаптер принимает два варианта внешнего JSON и
+//! нормализует их в ListModelResponse.
+//!
+//! ModelListPayload — enum с #[serde(untagged)]: serde пытается
+//! распознать структуру без отдельного поля с тегом варианта.
+//! Wrapped { data: Vec<Value> } соответствует объекту-обёртке,
+//! Bare(Vec<Value>) — массиву. Value представляет динамический JSON,
+//! поэтому отдельная запись может иметь произвольную форму.
+//! into_entries потребляет enum и перемещает Vec из варианта.
+//!
+//! list_models_compat формирует URL из base_url после удаления
+//! конечных '/' и суффикса /models. Это строковая сборка, а не
+//! нормализация произвольных URL с query/fragment.
+//! Используется HTTP-клиент SDK, bearer_auth при непустом ключе
+//! и дополнительные заголовки из client.headers.
+//! Запрос отправляется через send().await; ошибка приводится
+//! к LlmError через Box::new и as. Сначала сохраняется статус,
+//! затем читается всё тело. HTTP-успех не гарантирует корректный JSON.
+//! При ошибке статуса возвращается диагностический фрагмент тела.
+//!
+//! parse_models десериализует внешнюю форму и использует filter_map:
+//! для каждого элемента get("id")?.as_str()? требует строковый id,
+//! иначе запись пропускается. ? внутри замыкания возвращает None
+//! из этого замыкания, не из всей функции.
+//! Поле object при отсутствии заменяется на "model", owned_by —
+//! на пустую строку. created преобразуется из i64 в u32
+//! через try_from: отрицательные значения и слишком большие
+//! timestamp становятся None. Это проверяемое преобразование,
+//! в отличие от безусловного as u32.
+//! Внешний object всегда нормализуется в "list".
+//! collect выводит тип из поля data итогового ответа.
+//! Пустой список, пустые строковые id и дубли не отклоняются.
+//! Каталог не доказывает поддержку модели или её возможности.
+//!
+//! truncate использует char_indices().nth(200): это позиция
+//! 201-го Unicode scalar value в байтах. Срез берётся по корректной
+//! границе UTF-8, добавляется "...". Это ограничение диагностики
+//! по char, не по байтам или токенам; секреты не маскируются.
+//! Полное тело уже прочитано в память до вызова truncate.
+//! В этом модуле нет собственного лимита размера тела.
+//! Тесты проверяют неполные и стандартные объекты, массив,
+//! пропуск некорректных id и ошибку JSON; реальный HTTP-путь
+//! этими локальными parser-тестами не проверяется.
+
 // llm/providers/models.rs
 //! Lenient `GET /models` listing for OpenAI-compatible endpoints.
 //!
@@ -22,6 +70,7 @@ use crate::provider::LlmError;
 /// for some gateways, a bare array of models.
 #[derive(Deserialize)]
 #[serde(untagged)]
+// Untagged enum принимает обёртку либо непосредственно массив.
 enum ModelListPayload {
     Wrapped { data: Vec<Value> },
     Bare(Vec<Value>),
@@ -39,6 +88,7 @@ impl ModelListPayload {
 /// List the models exposed by an OpenAI-compatible endpoint, tolerating missing
 /// `object` / `owned_by` / `created` fields. Entries without an `id` are skipped.
 pub async fn list_models_compat(client: &Client) -> Result<ListModelResponse, LlmError> {
+    // Убираем конечные слеши, затем дописываем путь каталога.
     let url = format!("{}/models", client.base_url.trim_end_matches('/'));
 
     let mut request = client.http_client.get(&url);
@@ -53,6 +103,7 @@ pub async fn list_models_compat(client: &Client) -> Result<ListModelResponse, Ll
 
     let response = request.send().await.map_err(|e| Box::new(e) as LlmError)?;
 
+    // Сохраняем статус до потребления Response через text().
     let status = response.status();
     let body = response.text().await.map_err(|e| Box::new(e) as LlmError)?;
 
@@ -73,6 +124,7 @@ fn parse_models(body: &str) -> Result<ListModelResponse, LlmError> {
     let data = payload
         .into_entries()
         .into_iter()
+        // Некорректный id исключает только текущую запись.
         .filter_map(|entry| {
             let id = entry.get("id")?.as_str()?.to_string();
             Some(Model {
@@ -85,6 +137,7 @@ fn parse_models(body: &str) -> Result<ListModelResponse, LlmError> {
                 created: entry
                     .get("created")
                     .and_then(Value::as_i64)
+                    // Проверяем диапазон вместо неявного усечения числа.
                     .and_then(|c| u32::try_from(c).ok()),
                 owned_by: entry
                     .get("owned_by")
@@ -103,6 +156,7 @@ fn parse_models(body: &str) -> Result<ListModelResponse, LlmError> {
 
 fn truncate(body: &str) -> String {
     const MAX: usize = 200;
+    // Получаем байтовый индекс на допустимой границе UTF-8.
     match body.char_indices().nth(MAX) {
         Some((idx, _)) => format!("{}...", &body[..idx]),
         None => body.to_string(),

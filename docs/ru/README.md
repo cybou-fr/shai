@@ -180,6 +180,19 @@ limitations under the License.
 
 Практика: сравнить CliFixer с CoderBrain и SearcherBrain; отделить структурированный ответ от проверки безопасности команды. Изучить Gerund как генерацию UX-текста, а не реальный статус исполнения. Сопоставить ограничения Searcher с фактическим toolbox и сравнить производственную фабрику с тестовой. Все 23 Rust-файла каталога shai-core/src/runners/ прошли первый учебный проход. Исходные промпты, тестовые fixture и исполняемая логика сохранены. Тесты и запросы к LLM не выполнялись.
 
+## Часть XIV. Универсальный клиент LLM и транспорт
+
+112. [Cargo.toml: зависимости LLM-библиотеки](../../shai-llm/Cargo.toml).
+113. [LlmProvider: интерфейс и Stream](../../shai-llm/src/provider.rs).
+114. [Ошибки, Retry-After и контекстное окно](../../shai-llm/src/error.rs).
+115. [Логи запросов и конфиденциальность](../../shai-llm/src/logging.rs).
+116. [Архитектура адаптеров провайдеров](../../shai-llm/src/providers/mod.rs).
+117. [Совместимый каталог моделей и JSON](../../shai-llm/src/providers/models.rs).
+118. [LlmClient: фабрика, retry, нормализация](../../shai-llm/src/client.rs).
+119. [ChatClient: HTTP, JSON hooks и SSE](../../shai-llm/src/chat.rs).
+
+Практика: проследить выбор провайдера от конфигурации до Box<dyn LlmProvider>, различать полный ответ и Stream<Item = Result<...>>, сравнить внешний retry и ошибки отдельных SSE-фрагментов. Рассчитать задержки backoff, разобрать Retry-After, нормализацию JSON и диагностику переполнения контекста. Отдельно изучить конфиденциальность логов и отличие синтетических сообщений от реальных разрешений пользователя. Настройки Cargo, исполняемая логика и исходные строки сохранены. Сборка и тесты не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -195,7 +208,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 110. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 117. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -394,10 +407,10 @@ limitations under the License.
 - [ ] [`shai-http/src/session/mod.rs`](../../shai-http/src/session/mod.rs)
 - [ ] [`shai-http/src/session/session.rs`](../../shai-http/src/session/session.rs)
 - [ ] [`shai-http/src/streaming.rs`](../../shai-http/src/streaming.rs)
-- [ ] [`shai-llm/Cargo.toml`](../../shai-llm/Cargo.toml)
-- [ ] [`shai-llm/src/chat.rs`](../../shai-llm/src/chat.rs)
-- [ ] [`shai-llm/src/client.rs`](../../shai-llm/src/client.rs)
-- [ ] [`shai-llm/src/error.rs`](../../shai-llm/src/error.rs)
+- [x] [`shai-llm/Cargo.toml`](../../shai-llm/Cargo.toml)
+- [x] [`shai-llm/src/chat.rs`](../../shai-llm/src/chat.rs)
+- [x] [`shai-llm/src/client.rs`](../../shai-llm/src/client.rs)
+- [x] [`shai-llm/src/error.rs`](../../shai-llm/src/error.rs)
 - [ ] [`shai-llm/src/examples/basic_query.rs`](../../shai-llm/src/examples/basic_query.rs)
 - [ ] [`shai-llm/src/examples/function_calling.rs`](../../shai-llm/src/examples/function_calling.rs)
 - [ ] [`shai-llm/src/examples/function_calling_streaming.rs`](../../shai-llm/src/examples/function_calling_streaming.rs)
@@ -405,15 +418,15 @@ limitations under the License.
 - [ ] [`shai-llm/src/examples/query_with_history.rs`](../../shai-llm/src/examples/query_with_history.rs)
 - [ ] [`shai-llm/src/examples/streaming_query.rs`](../../shai-llm/src/examples/streaming_query.rs)
 - [x] [`shai-llm/src/lib.rs`](../../shai-llm/src/lib.rs)
-- [ ] [`shai-llm/src/logging.rs`](../../shai-llm/src/logging.rs)
-- [ ] [`shai-llm/src/provider.rs`](../../shai-llm/src/provider.rs)
+- [x] [`shai-llm/src/logging.rs`](../../shai-llm/src/logging.rs)
+- [x] [`shai-llm/src/provider.rs`](../../shai-llm/src/provider.rs)
 - [ ] [`shai-llm/src/providers/anthropic/anthropic.rs`](../../shai-llm/src/providers/anthropic/anthropic.rs)
 - [ ] [`shai-llm/src/providers/anthropic/api.rs`](../../shai-llm/src/providers/anthropic/api.rs)
 - [ ] [`shai-llm/src/providers/anthropic/mod.rs`](../../shai-llm/src/providers/anthropic/mod.rs)
 - [ ] [`shai-llm/src/providers/anthropic/tests.rs`](../../shai-llm/src/providers/anthropic/tests.rs)
 - [ ] [`shai-llm/src/providers/mistral.rs`](../../shai-llm/src/providers/mistral.rs)
-- [ ] [`shai-llm/src/providers/mod.rs`](../../shai-llm/src/providers/mod.rs)
-- [ ] [`shai-llm/src/providers/models.rs`](../../shai-llm/src/providers/models.rs)
+- [x] [`shai-llm/src/providers/mod.rs`](../../shai-llm/src/providers/mod.rs)
+- [x] [`shai-llm/src/providers/models.rs`](../../shai-llm/src/providers/models.rs)
 - [ ] [`shai-llm/src/providers/ollama.rs`](../../shai-llm/src/providers/ollama.rs)
 - [ ] [`shai-llm/src/providers/openai.rs`](../../shai-llm/src/providers/openai.rs)
 - [ ] [`shai-llm/src/providers/openai_compatible.rs`](../../shai-llm/src/providers/openai_compatible.rs)

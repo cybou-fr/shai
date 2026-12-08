@@ -1,3 +1,125 @@
+//! # Урок 119. HTTP и SSE: ChatClient с преобразованием JSON
+//!
+//! ChatClient — низкоуровневый клиент для адаптеров, которым
+//! необходима правка JSON до отправки и после ответа.
+//! Он отличается от LlmClient: здесь HTTP-запросы, заголовки,
+//! SSE и сериализация, там выбор провайдера и повторные попытки.
+//!
+//! ## Типы ошибок и hooks
+//!
+//! ChatError — enum Api(APIError) или RateLimited(RateLimitedError).
+//! retry_after возвращает Duration только из второго варианта.
+//! From<APIError> позволяет ? автоматически преобразовывать
+//! ошибку API в ChatError. Display делегирует форматирование,
+//! Error::source возвращает заимствованный вложенный объект
+//! для цепочки ошибок. Это лучше потери исходной категории
+//! при преобразовании всего в String.
+//!
+//! JsonHooks — асинхронный trait Send + Sync с тремя методами:
+//! before_send, after_receive, after_receive_stream.
+//! Каждый принимает владеющий serde_json::Value и возвращает
+//! Result<Value, APIError>. Реализация по умолчанию возвращает
+//! тот же объект; потоковый hook делегирует after_receive.
+//! NoHooks — тип без полей, использующий эти default-методы.
+//! Это паттерн перехватчиков/адаптеров формата, не плагины
+//! внешней сети: конкретный H передаётся параметром generic.
+//! Hooks могут изменить семантику запроса, поэтому итоговый
+//! JSON зависит от реализации конкретного провайдера.
+//!
+//! ## HTTP-запрос
+//!
+//! ChatClient хранит reqwest::Client, base_url, api_key и
+//! необязательные дополнительные заголовки, organization/project.
+//! Clone клиента обычно разделяет внутренний пул соединений,
+//! а String ключа копируется. #[derive(Debug)] для этой структуры
+//! не маскирует api_key автоматически: не выводите её целиком.
+//! new создаёт клиент с настройками reqwest по умолчанию.
+//! build_request соединяет base_url и path через format!,
+//! устанавливает Content-Type и bearer_auth, затем дополнительные
+//! заголовки и идентификаторы OpenAI-Organization/Project.
+//! Здесь нет отдельной проверки доверенности URL, TLS-политики
+//! или дедлайна всей операции; многое зависит от reqwest и конфигурации.
+//! RequestBuilder только подготавливает запрос до send/eventsource.
+//!
+//! error_from_status преобразует 400/401/403/404 в специальные
+//! APIError, 429/503 в RateLimited с заголовком Retry-After,
+//! остальные в UnknownError. Например 529 не становится
+//! RateLimited в этом конкретном helper, хотя может быть retryable
+//! на верхнем уровне. check_status_code принимает Result
+//! HTTP-ответа: 2xx возвращается, иначе сначала читается
+//! Retry-After из заголовков, затем потребляется тело через text().
+//! Ошибку чтения тела unwrap_or_default заменяет пустым текстом.
+//! Транспортная ошибка оборачивается в ParseError, так что
+//! её первоначальный тип теряется.
+//!
+//! ## Полный ответ
+//!
+//! chat_completion<H: JsonHooks> принимает параметры и hooks по ссылке.
+//! serde_json::to_value преобразует типизированный запрос
+//! в динамический JSON, before_send позволяет изменить его,
+//! затем POST /chat/completions отправляет JSON.
+//! После проверки статуса читается полный response.text(),
+//! from_str превращает его в Value, after_receive нормализует,
+//! from_value десериализует ChatCompletionResponse.
+//! Ошибки преобразуются в APIError::ParseError и ChatError.
+//! Успешная десериализация гарантирует только соответствие
+//! ожидаемому типу, а не истинность текста модели.
+//! Полное тело хранится в памяти; явного лимита байтов здесь нет.
+//!
+//! ## Потоковый ответ SSE
+//!
+//! SSE — Server-Sent Events, формат HTTP-потока событий.
+//! Модель может присылать частичные ответы (chunks) по мере
+//! генерации. Это не WebSocket и не полный ответ на каждый event.
+//! chat_completion_stream возвращает Result<
+//! Pin<Box<dyn Stream<Item=Result<ChatCompletionChunkResponse, APIError>> + Send>>,
+//! ChatError>. Внешняя ошибка относится к созданию потока,
+//! внутренняя — к отдельному элементу. Pin фиксирует расположение
+//! потокового объекта согласно требованиям асинхронной реализации;
+//! Box обеспечивает владение. H: 'static позволяет перенести hooks
+//! в поток, который живёт независимо от текущего вызова.
+//! 'static здесь ограничивает заимствования типа H, а не
+//! обязывает поток существовать бесконечно.
+//!
+//! После before_send используется eventsource() библиотеки.
+//! Код явно ожидает первый event через next().await.
+//! Event::Open подтверждает открытие соединения.
+//! InvalidStatusCode содержит HTTP-ответ, из которого извлекается
+//! Retry-After до чтения тела. Неподходящий content-type и прочие
+//! ошибки становятся StreamError. Закрытие до Open также ошибка.
+//! Так первоначальные 429/503 попадают в retry-цикл LlmClient,
+//! а не теряются как поздние элементы уже принятого потока.
+//!
+//! async_stream::stream! строит ленивый Stream; после получения
+//! потребитель вызывает next().await, внутри цикл читает события.
+//! yield возвращает очередной элемент потребителю и сохраняет
+//! состояние для последующего возобновления.
+//! Event::Message с data == "[DONE]" завершает цикл.
+//! Иначе данные разбираются в Value, проходят потоковый hook
+//! и преобразуются в типизированный chunk. Ошибки парсинга,
+//! hook и транспорта выдаются как Err-элементы.
+//! Код после yield Err явно не завершает цикл, поведение
+//! дальнейшего чтения зависит от источника и потребителя.
+//! Последовательные chunks ещё нужно собрать в полный текст
+//! и аргументы tool calls на более высоком уровне.
+//! Завершение источника без [DONE] здесь отдельно не проверяется.
+//! Ошибки после открытия потока не перезапускаются внешним
+//! retry-циклом автоматически. Настройки переподключения
+//! и поведение при обрыве зависят и от библиотеки eventsource.
+//! Этот код не выполняет инструменты модели.
+//!
+//! ## Тесты
+//!
+//! mockito создаёт локальный HTTP-сервер с заданными ответами.
+//! Тесты 429 и 503 проверяют сохранение Retry-After,
+//! 401 — тип ошибки авторизации. Потоковые тесты проверяют,
+//! что ошибки обнаруживаются до возврата stream, а успешный
+//! SSE-ответ даёт один chunk и завершается по [DONE].
+//! Это детерминированнее реальных сетевых LLM-тестов,
+//! но не охватывает все варианты reconnect, неполных событий,
+//! ошибок hooks, отмены и размера тела.
+//! В данном проходе тесты не запускались.
+
 /// Blatant COPY / PASTE from openai_dive to add hooks for json manipulation
 ///
 // Flexible chat client with JSON manipulation hooks
@@ -24,6 +146,7 @@ use crate::error::{retry_after_from_headers, RateLimitedError};
 /// Wraps the upstream [`APIError`] while adding a [`RateLimitedError`] variant
 /// that preserves the `Retry-After` hint, which `APIError` discards.
 #[derive(Debug)]
+// Сохраняем категорию API-ошибки и отдельно Retry-After.
 pub enum ChatError {
     Api(APIError),
     RateLimited(RateLimitedError),
@@ -39,6 +162,7 @@ impl ChatError {
     }
 }
 
+// Позволяет оператору ? преобразовать исходную ошибку.
 impl From<APIError> for ChatError {
     fn from(e: APIError) -> Self {
         ChatError::Api(e)
@@ -65,6 +189,7 @@ impl std::error::Error for ChatError {
 
 /// Trait for JSON manipulation hooks
 #[async_trait]
+// Точки преобразования владеющего JSON на границах HTTP.
 pub trait JsonHooks: Send + Sync {
     /// Called before sending JSON to the API
     async fn before_send(&self, json: Value) -> Result<Value, APIError> {
@@ -91,6 +216,7 @@ impl JsonHooks for NoHooks {}
 
 /// Flexible chat client
 #[derive(Clone, Debug)]
+// Внимание: derived Debug не скрывает поле api_key.
 pub struct ChatClient {
     pub http_client: reqwest::Client,
     pub base_url: String,
@@ -115,6 +241,7 @@ impl ChatClient {
 
     /// Build a request with authentication headers
     fn build_request(&self, method: Method, path: &str, content_type: &str) -> RequestBuilder {
+        // Строковая композиция адреса; доверие к base_url проверяется вне helper.
         let url = format!("{}{}", self.base_url, path);
         let mut request = self
             .http_client
@@ -148,6 +275,7 @@ impl ChatClient {
         retry_after: Option<std::time::Duration>,
         error_text: String,
     ) -> ChatError {
+        // Сопоставляем числовой HTTP-код с категорией ошибки.
         match status.as_u16() {
             400 => ChatError::Api(APIError::InvalidRequestError(error_text)),
             401 => ChatError::Api(APIError::AuthenticationError(error_text)),
@@ -176,6 +304,7 @@ impl ChatClient {
                     Ok(response)
                 } else {
                     let status = response.status();
+                    // Заголовок читаем до потребления Response.
                     let retry_after = retry_after_from_headers(response.headers());
                     let error_text = response.text().await.unwrap_or_default();
                     Err(Self::error_from_status(status, retry_after, error_text))
@@ -194,6 +323,7 @@ impl ChatClient {
         // Serialize to JSON and apply before_send hook
         let mut json =
             serde_json::to_value(parameters).map_err(|e| APIError::ParseError(e.to_string()))?;
+        // Провайдер может адаптировать wire-format до отправки.
         json = hooks.before_send(json).await?;
 
         // Send request
@@ -214,6 +344,7 @@ impl ChatClient {
         let mut response_json: Value = serde_json::from_str(&response_text)
             .map_err(|e| APIError::ParseError(e.to_string()))?;
 
+        // Нормализуем динамический JSON до строгой десериализации.
         response_json = hooks.after_receive(response_json).await?;
 
         // Deserialize the modified JSON
@@ -250,6 +381,7 @@ impl ChatClient {
         // as stream items, after the caller's retry loop has already accepted
         // the stream. Surfacing them here lets `LlmClient::chat_stream` retry
         // and honor `Retry-After` exactly like the non-streaming path.
+        // Первое событие позволяет вернуть HTTP-ошибку до создания потока.
         match event_source.next().await {
             Some(Ok(Event::Open)) => {}
             Some(Err(reqwest_eventsource::Error::InvalidStatusCode(status, response))) => {
@@ -278,12 +410,14 @@ impl ChatClient {
         }
 
         // Return stream that processes events
+        // Ленивый генератор элементов Stream с сохранением состояния.
         let stream = async_stream::stream! {
             let mut event_source = event_source;
             while let Some(event) = event_source.next().await {
                 match event {
                     Ok(Event::Open) => {}
                     Ok(Event::Message(message)) => {
+                        // Маркер завершения, не JSON-фрагмент.
                         if message.data == "[DONE]" {
                             break;
                         }
@@ -292,6 +426,7 @@ impl ChatClient {
                         match serde_json::from_str::<Value>(&message.data) {
                             Ok(json) => {
                                 // Apply after_receive_stream hook
+                                // Нормализуем отдельный фрагмент ответа.
                                 match hooks.after_receive_stream(json).await {
                                     Ok(modified_json) => {
                                         // Deserialize the modified JSON
@@ -306,11 +441,13 @@ impl ChatClient {
                             Err(e) => yield Err(APIError::ParseError(e.to_string())),
                         }
                     }
-                    Err(e) => yield Err(APIError::StreamError(e.to_string())),
+                    // Ошибка становится элементом Stream, не внешним Result.
+            Err(e) => yield Err(APIError::StreamError(e.to_string())),
                 }
             }
         };
 
+        // Владеющий закреплённый поток передаётся потребителю.
         Ok(Box::pin(stream))
     }
 }

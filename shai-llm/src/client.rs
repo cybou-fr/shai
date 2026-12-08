@@ -1,3 +1,136 @@
+//! # Урок 118. LlmClient: фабрика, полиморфизм, retry и нормализация
+//!
+//! LlmClient владеет Box<dyn LlmProvider>. Это фасад:
+//! вызывающий использует единый API, а конкретный провайдер
+//! выбирается при создании. В отличие от generic LlmClient<P>,
+//! динамическая диспетчеризация позволяет хранить разные реализации
+//! в одном типе и выбирать их во время выполнения.
+//! THINK_REGEX — LazyLock<Regex>, то есть лениво инициализируемый
+//! статический regex. Константный шаблон компилируется при первом
+//! использовании; (?s) позволяет точке совпадать с переводом строки,
+//! (.*?) — нежадная группа захвата.
+//!
+//! ## Фабрика и конфигурация
+//!
+//! from_env_* вызывает конструктор конкретного провайдера и
+//! преобразует Option<P> в Option<LlmClient> через map.
+//! None означает отсутствие подходящей конфигурации, не результат
+//! сетевой проверки. Явные конструкторы принимают владеющие ключи
+//! и URL. ollama_with_key допускает необязательный ключ.
+//! first_from_env сначала смотрит SHAI_PROVIDER: известное имя
+//! немедленно возвращает результат выбранного конструктора,
+//! даже None, без автоматического fallback. Неизвестное имя
+//! игнорируется, после чего последовательно проверяются
+//! OVHcloud, OpenAI, Mistral, Anthropic, OpenRouter,
+//! OpenAI-compatible и Ollama.
+//! Это выбор первой настроенной реализации, не проверка
+//! доступности сети или скорости моделей.
+//! list_providers возвращает метаданные всех поддержанных типов.
+//! get_or_env сначала читает HashMap конфигурации и клонирует
+//! строку, затем лениво пробует переменную окружения.
+//! Some("") тоже считается найденным значением.
+//! create_provider сопоставляет точное имя через match,
+//! читает требуемые поля и создаёт объект. Для Ollama есть
+//! локальный URL по умолчанию, для OVHcloud допустим пустой ключ.
+//! Требования различаются по адаптерам; создание клиента
+//! не проверяет валидность ключа или доступность сервера.
+//!
+//! models делегирует каталог провайдеру. default_model сначала
+//! читает SHAI_MODEL, не проверяя существование указанной модели,
+//! иначе делегирует. provider() возвращает &dyn LlmProvider:
+//! &* разыменовывает Box и заново заимствует объект без передачи
+//! владения. provider_name возвращает статическую строку.
+//!
+//! ## Retry и backoff
+//!
+//! Повторный запрос нужен при временном сбое, но не при
+//! большинстве постоянных ошибок авторизации или параметров.
+//! is_retryable_error использует downcast_ref: пытается
+//! получить ссылку на конкретный тип ошибки внутри dyn Error.
+//! RateLimitedError считается временной; ChatError распаковывается,
+//! APIError классифицируется отдельно. Для InvalidRequest,
+//! Authentication, Permission, NotFound и Unknown со статусом
+//! 400/401/403/404 повтор отключён. Остальные и неизвестные
+//! типы считаются повторяемыми. Это широкая эвристика:
+//! неизвестная ошибка парсинга не обязательно временная.
+//!
+//! retry_after_from_error извлекает серверную подсказку
+//! из прямой RateLimitedError либо обёртки ChatError.
+//! retry_delay_ms ограничивает Retry-After пятью минутами.
+//! Без заголовка используется 1000 * (1 << attempt):
+//! сдвиг на attempt бит соответствует 2^attempt.
+//! При стандартных трёх retry задержки равны 1, 2, 4 секундам.
+//! В коде нет jitter — случайного разброса задержек клиентов.
+//! SHAI_LLM_MAX_RETRIES читается как usize, при отсутствии
+//! или ошибке парсинга используется 3. Явного верхнего предела
+//! нет; огромный override может привести к слишком долгому
+//! ожиданию или переполнению арифметики/сдвига.
+//!
+//! chat предварительно нормализует чередование сообщений,
+//! затем выполняет цикл 0..=max_retries: максимум 1 начальная
+//! попытка плюс max_retries повторов. Клонирование запроса
+//! позволяет заново передавать его провайдеру по значению.
+//! При ошибке вызывается условное файловое логирование,
+//! затем при допустимом retry происходит tokio::time::sleep.
+//! async sleep освобождает исполнитель для других задач.
+//! Успех нормализует reasoning; окончательная ошибка возвращается.
+//! Повтор генерации может расходовать дополнительные токены,
+//! а предыдущая попытка могла быть обработана сервером до
+//! сетевого сбоя. Retry не гарантирует exactly-once.
+//!
+//! chat_stream аналогично повторяет только получение потока.
+//! После Ok(stream) возвращает объект; ошибки последующих
+//! элементов не проходят через этот цикл retry.
+//! В этой функции нет вызова log_llm_error и нет применения
+//! extract_think_content к целому ответу. Это разные пути обработки.
+//! Сравните с chat.rs, который ждёт Event::Open до возврата потока.
+//!
+//! ## Нормализация reasoning
+//!
+//! ExtractThinkContent — trait расширения внешнего типа
+//! ChatCompletionResponse. Метод принимает self по значению,
+//! изменяет choices и возвращает тот же объект.
+//! if let выбирает Assistant и заимствует его поля изменяемо.
+//! Если reasoning_content отсутствует, reasoning.take()
+//! перемещает Option, оставляя None; filter отклоняет пустой текст.
+//! Если Text содержит пару <think>...</think>, regex извлекает
+//! первую группу и переносит её в reasoning_content.
+//! replace_all удаляет все совпавшие блоки из видимого текста;
+//! если после trim ничего не осталось, content становится None.
+//! При нескольких блоках сохраняется лишь первый захват,
+//! а все совпадения удаляются. Вложенные/незакрытые теги
+//! не являются полноценным форматом разбора.
+//! Теги в обычном цитируемом тексте тоже могут быть удалены.
+//! Это нормализация данных, реально полученных от провайдера,
+//! не способ получить скрытые вычисления модели.
+//!
+//! ## Чередование ролей
+//!
+//! FixMistralAlternating — ещё один extension trait.
+//! Поиск "mistral" в lowercase имени модели включает адаптацию,
+//! не проверяя конкретного провайдера или реальную необходимость.
+//! Если требуется, запрос клонируется и обходится с индексами i и pos.
+//! Чётность pos отслеживает ожидаемую роль User/Assistant.
+//! Для повторяющегося User вставляется синтетическое Assistant
+//! "I understand."; перед неожиданным Assistant — User "Go ahead.".
+//! Tool и Assistant с tool calls не учитываются в счётчике.
+//! Вставка в Vec сдвигает элементы, поэтому индексный цикл
+//! позволяет изменять коллекцию, но при многочисленных вставках
+//! может потребовать квадратичного числа перемещений элементов.
+//! Синтетические сообщения изменяют контекст и не являются
+//! реальными репликами пользователя; их нельзя трактовать
+//! как разрешение на действие. Это эвристика совместимости.
+//!
+//! ## Тесты
+//!
+//! openai_dive_compat проверяет сериализацию ролей, tool choices,
+//! отсутствие unset reasoning, схему инструмента и перенос
+//! reasoning/think-тегов. retry_logic использует искусственные
+//! ошибки для проверки классификации, Retry-After, cap и backoff.
+//! Эти тесты не требуют реального вызова модели, но не доказывают
+//! корректность каждого сетевого сценария или provider-specific API.
+//! В этом учебном проходе они не запускались.
+
 use crate::tool::ToolBox;
 use crate::ToolCallMethod;
 
@@ -21,6 +154,7 @@ static THINK_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<think>(.*?)</think>").unwrap());
 
 #[derive(Debug)]
+// Фасад владеет одним динамически выбранным провайдером.
 pub struct LlmClient {
     provider: Box<dyn LlmProvider>,
 }
@@ -135,6 +269,7 @@ impl LlmClient {
     /// Get all available LLM clients from environment variables
     /// Returns clients in order of preference for testing
     pub fn first_from_env() -> Option<Self> {
+        // Явный известный выбор имеет приоритет над цепочкой fallback.
         if let Ok(provider) = std::env::var("SHAI_PROVIDER") {
             match provider.as_str() {
                 "ovhcloud" => return Self::from_env_ovhcloud(),
@@ -190,6 +325,7 @@ impl LlmClient {
         env_values: &std::collections::HashMap<String, String>,
         key: &str,
     ) -> Option<String> {
+        // Сначала конфигурация, затем переменные окружения.
         env_values
             .get(key)
             .cloned()
@@ -202,6 +338,7 @@ impl LlmClient {
         provider_name: &str,
         env_values: &std::collections::HashMap<String, String>,
     ) -> Result<Self, LlmError> {
+        // Фабрика выбирает реализацию во время выполнения.
         match provider_name {
             "openai" => {
                 let api_key = Self::get_or_env(env_values, "OPENAI_API_KEY")
@@ -253,6 +390,7 @@ impl LlmClient {
     }
 
     pub async fn default_model(&self) -> Result<String, LlmError> {
+        // Override имени без сетевой проверки существования модели.
         if let Ok(model) = std::env::var("SHAI_MODEL") {
             Ok(model)
         } else {
@@ -284,6 +422,7 @@ impl LlmClient {
     /// Client errors that won't fix themselves by retrying (bad request,
     /// authentication, permission, not found) are not retried. Everything else
     /// (rate limits, server errors, network issues) is.
+    // Downcast восстанавливает известные категории boxed error.
     fn is_retryable_error(error: &LlmError) -> bool {
         use openai_dive::v1::error::APIError;
 
@@ -311,6 +450,7 @@ impl LlmClient {
         }
     }
 
+    // Постоянные ошибки параметров/доступа исключаем из retry.
     fn is_retryable_api_error(error: &openai_dive::v1::error::APIError) -> bool {
         use openai_dive::v1::error::APIError;
         match error {
@@ -340,11 +480,13 @@ impl LlmClient {
     /// [`MAX_RETRY_AFTER_MS`]) when present, otherwise falls back to
     /// exponential backoff.
     fn retry_delay_ms(error: &LlmError, attempt: usize) -> u64 {
+        // Серверная задержка имеет приоритет над экспоненциальной.
         if let Some(retry_after) = Self::retry_after_from_error(error) {
             return retry_after
                 .as_millis()
                 .min(Self::MAX_RETRY_AFTER_MS as u128) as u64;
         }
+        // 2^attempt; слишком большой override требует контроля переполнения.
         Self::RETRY_BASE_DELAY_MS * (1 << attempt)
     }
 
@@ -357,6 +499,7 @@ impl LlmClient {
         let max_retries = Self::max_retries_from_env();
         let mut last_error: Option<LlmError> = None;
 
+        // Включительный диапазон: одна начальная попытка плюс повторы.
         for attempt in 0..=max_retries {
             match self.provider.chat(request.clone()).await {
                 Ok(response) => return Ok(response.extract_think_content()),
@@ -373,6 +516,7 @@ impl LlmClient {
                             delay_ms,
                             error
                         );
+                        // Асинхронное ожидание, не блокирующий sleep потока.
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         last_error = Some(error);
                         continue;
@@ -397,6 +541,7 @@ impl LlmClient {
 
         for attempt in 0..=max_retries {
             match self.provider.chat_stream(request.clone()).await {
+                // После возврата потока его элементы уже вне данного retry-цикла.
                 Ok(stream) => return Ok(stream),
                 Err(error) => {
                     if attempt < max_retries && Self::is_retryable_error(&error) {
@@ -424,6 +569,7 @@ impl LlmClient {
 
     /// Read the max retries override from the `SHAI_LLM_MAX_RETRIES` env var.
     /// Falls back to [`DEFAULT_MAX_RETRIES`].
+    // Некорректный override возвращает default; верхний предел не задан.
     fn max_retries_from_env() -> usize {
         std::env::var("SHAI_LLM_MAX_RETRIES")
             .ok()
@@ -439,6 +585,7 @@ pub trait ExtractThinkContent {
 
 impl ExtractThinkContent for ChatCompletionResponse {
     fn extract_think_content(mut self) -> ChatCompletionResponse {
+        // Нормализуем каждое сообщение через изменяемую ссылку.
         for choice in &mut self.choices {
             if let ChatMessage::Assistant {
                 reasoning,
@@ -451,6 +598,7 @@ impl ExtractThinkContent for ChatCompletionResponse {
                 // `reasoning_content`. Normalize onto reasoning_content, which is what
                 // the rest of shai reads.
                 if reasoning_content.is_none() {
+                    // take переносит значение, оставляя None.
                     if let Some(text) = reasoning.take().filter(|t| !t.trim().is_empty()) {
                         *reasoning_content = Some(text);
                     }
@@ -462,6 +610,7 @@ impl ExtractThinkContent for ChatCompletionResponse {
                         .map(|c| c.get(1).unwrap().as_str().trim())
                     {
                         *reasoning_content = Some(reasoning.to_string());
+                        // Удаляем все совпадения, сохранив только первый захват выше.
                         let cleaned = THINK_REGEX.replace_all(content_text, "").trim().to_string();
                         *content = if cleaned.is_empty() {
                             None
@@ -484,15 +633,18 @@ pub trait FixMistralAlternating {
 
 impl FixMistralAlternating for ChatCompletionParameters {
     fn fix_mistral_alternating(self) -> ChatCompletionParameters {
+        // Эвристика по имени модели, а не по реально согласованным возможностям.
         if !self.model.to_lowercase().contains("mistral") {
             return self;
         }
 
         let mut res = self.clone();
+        // i индексирует Vec, pos отслеживает ожидаемую роль.
         let (mut i, mut pos) = (0, 0);
         while i < res.messages.len() {
             match &res.messages[i] {
                 ChatMessage::User { .. } => {
+                    // При нарушении чередования добавляем синтетическую реплику.
                     if pos % 2 != 0 {
                         res.messages.insert(
                             i,
