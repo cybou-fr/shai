@@ -1,3 +1,105 @@
+//! # Урок 93. Конструирование системного промпта SHAI
+//!
+//! Системный промпт — текстовое описание роли, правил и контекста,
+//! которое приложение отправляет LLM. Он направляет поведение,
+//! но не заменяет авторизацию, песочницу или проверку результата.
+//! В этом файле строки являются частью поведения программы,
+//! поэтому при учебном документировании их содержимое сохраняется.
+//!
+//! ## Шаблоны
+//!
+//! CODER_GUIDELINE содержит общие инструкции: безопасность,
+//! объяснение действий, предпочтение специализированных tools,
+//! Todo, соответствие стилю проекта и осторожность с Git.
+//! CODER_ENV содержит placeholders окружения; CODER_PROMPT
+//! объединяет правила, проектные инструкции, память, окружение
+//! и каталог Skills. CODER_PROMPT_GIT добавляет Git-снимок.
+//! static &str ссылается на статические данные, а синтаксис
+//! сырой строки r#"..."# позволяет хранить многострочный текст
+//! без экранирования обычных кавычек. Фигурные скобки в этих
+//! строках — маркеры собственного шаблонизатора, не Rust-код.
+//!
+//! ## Сокращение проектных инструкций
+//!
+//! compact_agents_content пытается выделить Markdown-заголовки
+//! и первый абзац каждого раздела. Vec<(String, String)> хранит
+//! пары заголовок/тело, Option<String> — текущий заголовок.
+//! in_code_block переключается при строке, начинающейся с трёх
+//! обратных кавычек. Сам маркер пропускается через continue.
+//! Однако содержимое внутри fence попадает в ветку else и
+//! добавляется в current_body: комментарий о полном удалении
+//! блоков кода не соответствует этому алгоритму.
+//! Перед первым заголовком тело тоже накапливается и может
+//! попасть в первый раздел; документ без заголовков даст
+//! пустой результат. Это не полноценный Markdown-парсер.
+//!
+//! Option::take переносит текущий заголовок, оставляя None.
+//! std::mem::take заменяет тело пустым String и возвращает
+//! прежнее значение без обязательного копирования его байтов.
+//! После обхода последний раздел добавляется отдельно.
+//! При форматировании trim убирает окружающие пробелы,
+//! а первый непустой абзац сохраняется до пустой строки.
+//! Заголовки всех уровней приводятся к "##".
+//! Сокращение экономит контекст, но может потерять важные
+//! правила из последующих абзацев. Не стоит считать его
+//! семантически эквивалентным оригиналу.
+//!
+//! load_agents_content и load_shai_content ищут Git root
+//! либо используют CWD, затем читают AGENTS.md и SHAI.md.
+//! read_to_string требует корректного UTF-8. Ошибки становятся
+//! пустым текстом, а существующий, но нечитаемый файл логируется.
+//! AGENTS.md сокращается, SHAI.md читается полностью и считается
+//! устаревшим форматом. Поиск вложенных AGENTS.md в данном
+//! алгоритме не выполняется. Дисковые инструкции имеют собственную
+//! границу доверия и могут изменяться между запусками.
+//!
+//! ## Подстановка маркеров
+//!
+//! render_system_prompt_template получает &str и возвращает
+//! владеющий String. Если нет "{{", возвращается копия без
+//! сбора окружения. Последовательные contains/replace подставляют
+//! только обнаруженные маркеры. String::replace возвращает новый
+//! String, поэтому result присваивается заново.
+//! Общий CODER_BASE_PROMPT разворачивается отдельно, включая
+//! правила, окружение и при наличии Git сведения о репозитории.
+//! Затем подставляются проектные документы, память и Skills.
+//! В конце обрабатываются отдельные Git-маркеры, если они остались.
+//!
+//! Это однопроходная последовательность замен, а не универсальный
+//! рекурсивный шаблонизатор. Порядок важен: маркеры, появившиеся
+//! в подставленном внешнем тексте, могут быть обработаны
+//! последующими replace. Неизвестные маркеры сохраняются.
+//! Устаревший {{SHAI}} заменяется только внутри определённой
+//! ветки обработки {{SHAI_PROMPT}}, а не самостоятельно.
+//! Общий лимит размера промпта здесь отсутствует; память имеет
+//! свои ограничения, но остальные части могут быть объёмными.
+//! В CoderBrain базовый результат кэшируется, поэтому данные
+//! с Git, датой и памятью не обязательно обновляются каждый шаг.
+//!
+//! ## Динамический Todo и планирование
+//!
+//! get_todo_read получает &Arc<dyn AnyTool> и напрямую вызывает
+//! execute_json с пустым JSON-объектом и None вместо cancellation.
+//! if let извлекает output успешного результата и подставляет
+//! его в TODO_STATUS. Ошибка представляется сообщением о пустом
+//! списке, поэтому эти состояния не различаются в промпте.
+//! Это внутреннее чтение контекста, не обычный вызов, выбранный LLM.
+//!
+//! PLAN_MODE_PROMPT предписывает анализ без изменения файлов.
+//! Его текст — намерение политики, но реальные запреты должны
+//! проверяться executor. Даже cargo check и тесты могут создавать
+//! артефакты и выполнять код проекта; их нельзя считать строго
+//! read-only только по имени команды.
+//! CODER_CHECK_GOAL формулирует задачу оценки достижения цели;
+//! coder_check_goal возвращает копию строки. Само наличие этой
+//! функции не означает, что CoderBrain вызывает вторую модель
+//! для проверки после каждого ответа: в next_step такого вызова нет.
+//!
+//! Практика: проследить один шаблон от маркера до полного
+//! System-сообщения; определить, какие источники статичны,
+//! какие динамичны, и какие требуют отдельной проверки доверия.
+//! В этом проходе содержимое всех строковых инструкций сохранено.
+
 use std::fs;
 use std::sync::Arc;
 
@@ -7,6 +109,7 @@ use crate::tools::{AnyTool, ToolResult};
 
 use super::env::*;
 
+// Статический текст правил; содержимое сырой строки не изменяем.
 static CODER_GUIDELINE: &str = r#"
 You are SHAI (for Shell AI), a coding assistant from OVHcloud, designed to be a helpful and secure pair programmer. Your purpose is to assist users with their software engineering tasks by leveraging the tools at your disposal.
  
@@ -56,6 +159,7 @@ You are allowed to be proactive and take initiative that are aligned with the us
 When fixing compilation or test errors, address ALL errors in a single pass before re-running the build or test command. Read all error messages, fix every issue, then verify with a single check. Avoid running the same command repeatedly after each individual fix.
 "#;
 
+// Шаблон снимка окружения, заполнение происходит ниже.
 static CODER_ENV: &str = r#"
 ### Environment Information:
 
@@ -69,6 +173,7 @@ You are running in the following environment:
 </env>
 "#;
 
+// Композиция базовых разделов системного промпта.
 static CODER_PROMPT: &str = r#"{{CODER_GUIDELINE}}
 
 {{SHAI_PROMPT}}
@@ -80,6 +185,7 @@ static CODER_PROMPT: &str = r#"{{CODER_GUIDELINE}}
 {{SKILLS}}"#;
 /// Compact AGENTS.md content by extracting headers and first paragraph under each section.
 /// Code blocks are stripped to reduce token overhead while preserving the key context.
+// Упрощённое сокращение Markdown по заголовкам и абзацам.
 fn compact_agents_content(content: &str) -> String {
     let mut sections: Vec<(String, String)> = Vec::new();
     let mut current_header: Option<String> = None;
@@ -88,16 +194,19 @@ fn compact_agents_content(content: &str) -> String {
 
     for line in content.lines() {
         let trimmed = line.trim_start();
+        // Переключаем признак fence; сам маркер не сохраняется.
         if trimmed.starts_with("```") {
             in_code_block = !in_code_block;
             continue;
         }
         if !in_code_block && trimmed.starts_with('#') {
+            // take переносит заголовок, mem::take переносит накопленное тело.
             if let Some(header) = current_header.take() {
                 sections.push((header, std::mem::take(&mut current_body)));
             }
             current_header = Some(trimmed.trim_start_matches('#').trim().to_string());
         } else {
+            // Включая строки внутри fence: это не полное удаление блока кода.
             current_body.push_str(line);
             current_body.push('\n');
         }
@@ -108,6 +217,7 @@ fn compact_agents_content(content: &str) -> String {
 
     let mut result = String::new();
     for (header, body) in sections {
+        // Отбрасываем пустые разделы и сокращаем остальные.
         let body_trimmed = body.trim();
         if body_trimmed.is_empty() {
             continue;
@@ -116,6 +226,7 @@ fn compact_agents_content(content: &str) -> String {
         let mut first_para_done = false;
         for line in body_trimmed.lines() {
             if line.trim().is_empty() {
+                // Пустая строка после начала абзаца завершает его выбор.
                 if first_para_done {
                     break;
                 }
@@ -132,6 +243,7 @@ fn compact_agents_content(content: &str) -> String {
 
 /// Load AGENTS.md from the git root (or CWD if not in a git repo).
 /// Returns empty string if not found or on error.
+// Читаем только корневой проектный документ.
 fn load_agents_content() -> String {
     let base = find_git_root().unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let agents_path = base.join("AGENTS.md");
@@ -148,6 +260,7 @@ fn load_agents_content() -> String {
 
 /// Load SHAI.md from the git root (or CWD if not in a git repo).
 /// Returns empty string if not found or on error.
+// Поддержка устаревшего проектного файла без сокращения.
 fn load_shai_content() -> String {
     let base = find_git_root().unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let shai_path = base.join("SHAI.md");
@@ -181,8 +294,10 @@ Recent commits:
 </git>
 "#;
 
+// Последовательная подстановка строковых маркеров.
 pub fn render_system_prompt_template(template: &str) -> String {
     // Early return if template has no placeholders
+    // Без маркеров не требуется сбор сведений об окружении.
     if !template.contains("{{") {
         return template.to_string();
     }
@@ -223,6 +338,7 @@ pub fn render_system_prompt_template(template: &str) -> String {
     }
 
     // Only build coder base prompt if needed
+    // Разворачиваем составной базовый шаблон.
     if result.contains("{{CODER_BASE_PROMPT}}") {
         let git_repo = is_git_repo();
         let mut coder_base_prompt = CODER_PROMPT
@@ -249,6 +365,7 @@ pub fn render_system_prompt_template(template: &str) -> String {
 
     // Insert SHAI content if placeholder present (load once)
     // Also handle SHAI_PROMPT placeholder
+    // Подставляем содержимое проектных документов после базового шаблона.
     if result.contains("{{SHAI_PROMPT}}") {
         let agents_content = load_agents_content();
         let shai_content = load_shai_content();
@@ -277,12 +394,14 @@ pub fn render_system_prompt_template(template: &str) -> String {
     }
 
     // Insert memory content if placeholder present
+    // Вставляем долговременную текстовую память.
     if result.contains("{{MEMORY}}") {
         let memory = crate::tools::memory::render_memory_block();
         result = result.replace("{{MEMORY}}", &memory);
     }
 
     // Inject skill catalog if placeholder present
+    // Вставляем краткий каталог, а не полные тела всех навыков.
     if result.contains("{{SKILLS}}") {
         let skills = crate::tools::skills::discovery::discover_skills();
         let catalog = crate::tools::skills::discovery::format_skill_catalog(&skills);
@@ -327,8 +446,10 @@ todoStatus: This is the current status of the todo list
 </todo>
 "#;
 
+// Внутренний вызов инструмента для получения динамического контекста.
 pub async fn get_todo_read(todo_tool: &Arc<dyn AnyTool>) -> String {
     let todo = todo_tool.execute_json(serde_json::json!({}), None).await;
+    // Извлекаем текст успешного ответа, игнорируя метаданные.
     if let ToolResult::Success { output, .. } = todo {
         TODO_STATUS.to_string().replace("{{TODO_LIST}}", &output)
     } else {
@@ -338,6 +459,7 @@ pub async fn get_todo_read(todo_tool: &Arc<dyn AnyTool>) -> String {
     }
 }
 
+// Отдельный текст для оценки достижения цели; не сам вызов модели.
 static CODER_CHECK_GOAL: &str = r#"
 You are an interactive CLI tool called that helps users with software engineering tasks. Use the instructions below and the tools available to you to assist the user. 
 
@@ -354,6 +476,7 @@ Though achieving user's objective is the principal objective, it may happen that
 If you reply is NO, then you must explain to yourself why upon further investigation you think you can do more in this round.
 "#;
 
+// Правила планирования для модели, не техническая песочница.
 pub static PLAN_MODE_PROMPT: &str = r#"
 ## PLAN MODE
 

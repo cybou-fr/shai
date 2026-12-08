@@ -1,3 +1,68 @@
+//! # Урок 94. Тестирование CoderBrain и полного агентного цикла
+//!
+//! В отличие от tools/tests_llm.rs, часть этих тестов реально
+//! запускает AgentCore с инструментами и проверяет изменения файлов.
+//! Они зависят от настроенной модели, сети и поведения провайдера.
+//! Запуск может расходовать токены и выполнять команды,
+//! поэтому нужен контролируемый тестовый контур.
+//!
+//! create_coder_agent_with_goal получает клиента и модель,
+//! создаёт Arc<TodoStorage> и Arc<FsOperationLog>, затем вручную
+//! собирает Vec<Box<dyn AnyTool>>. Arc разделяет ресурсы между
+//! инструментами, Box хранит разные конкретные типы за общим
+//! trait object. Возвращаемый impl Agent — непрозрачный конкретный
+//! тип, реализующий trait Agent, в отличие от dyn Agent.
+//! Builder получает цель, инструменты и sudo. В контексте SHAI
+//! sudo отключает обычные запросы разрешения агента, а не даёт
+//! системные root-права. TempDir не является песочницей.
+//!
+//! test_coder_brain_creation проверяет имя модели, но требует
+//! реального получения конфигурации/модели. Простой next_step
+//! создаёт ThinkerContext с User-сообщением и пустым toolbox,
+//! нулевой температурой, пределом истории и общей картой метаданных.
+//! ToolBudgetRef задаёт нулевой счётчик без пределов.
+//! После Result::unwrap вызывается собственный unwrap решения,
+//! возвращающий сообщение. match проверяет Assistant с содержимым.
+//! Это не проверка точного текста ответа или всех ветвей Brain.
+//!
+//! ## Реальные задачи
+//!
+//! Тест создания файла использует TempDir, меняет CWD всего
+//! процесса и запускает агента с обработчиком StdoutEventManager.
+//! assert проверяет успешность результата, наличие файла и
+//! несколько подстрок. Сгенерированный Python-файл не запускается
+//! в самом проверяющем коде, поэтому проверка текста не доказывает
+//! его функциональную корректность.
+//!
+//! Многоходовый тест получает controller до перемещения agent
+//! в tokio::spawn(async move ...). Это разделяет управление
+//! и выполнение: controller.wait_turn ждёт завершения хода,
+//! send_user_input передаёт следующую реплику.
+//! JoinHandle сохраняется, но не ожидается, результаты нескольких
+//! вызовов controller игнорируются. После второго хода нет
+//! явной проверки зелёного вывода и завершения фонового агента.
+//! Отбрасывание JoinHandle не гарантирует остановку задачи.
+//!
+//! Тест исправления ошибки создаёт Python-файл с делением на ноль
+//! как учебную fixture, запускает агента и затем проверяет
+//! изменение подстрок. Отсутствие "/ 0" и наличие len(numbers)
+//! или count не являются полноценным числовым тестом результата.
+//! Исполняемый тест мог бы проверить среднее на нескольких
+//! входах и отдельно определить контракт пустого массива.
+//!
+//! ## Изоляция
+//!
+//! DIR_TEST_MUTEX сериализует сценарии, которые берут этот guard,
+//! но CWD остаётся глобальным состоянием процесса.
+//! В этих тестах исходный CWD не восстанавливается перед Drop
+//! временного каталога. Это может влиять на следующие тесты.
+//! Сгенерированный агентом код и команды не ограничены
+//! TempDir технически только из-за установки CWD.
+//! Сценарии с реальной моделью полезны как дополнительная
+//! интеграционная проверка, но не заменяют детерминированные
+//! mock-тесты и проверку разрешений.
+//! Ни эти тесты, ни LLM-запросы в текущем проходе не запускались.
+
 use super::coder::CoderBrain;
 use crate::agent::brain::ToolBudgetRef;
 use crate::agent::{Agent, Brain, StdoutEventManager, ThinkerContext};
@@ -12,6 +77,7 @@ use tokio::sync::RwLock;
 use crate::runners::test_helpers::{get_llm, init_test_logging, DIR_TEST_MUTEX};
 
 // Helper function to create a coder agent with full toolbox
+// Фабрика тестового агента с реальными инструментами.
 async fn create_coder_agent_with_goal(goal: &str) -> impl Agent {
     let (llm_client, model) = get_llm().await.expect("No LLM provider available");
     println!("using model: {:?}", model);
@@ -31,6 +97,7 @@ async fn create_coder_agent_with_goal(goal: &str) -> impl Agent {
     let todoread = Box::new(crate::tools::TodoReadTool::new(todo_storage.clone()));
     let todowrite = Box::new(crate::tools::TodoWriteTool::new(todo_storage.clone()));
     let write = Box::new(crate::tools::WriteTool::new(fs_log.clone()));
+    // Гетерогенный список через общий динамический интерфейс.
     let toolbox: Vec<Box<dyn AnyTool>> = vec![
         bash, edit, fetch, find, ls, read, todoread, todowrite, write,
     ];
@@ -38,6 +105,7 @@ async fn create_coder_agent_with_goal(goal: &str) -> impl Agent {
     crate::agent::AgentBuilder::with_brain(Box::new(CoderBrain::new(llm_client, model)))
         .goal(goal)
         .tools(toolbox)
+        // Разрешения агента ослаблены для сценария; системные права не меняются.
         .sudo()
         .build()
 }
@@ -59,6 +127,7 @@ async fn test_coder_brain_think_simple() {
     let mut brain = CoderBrain::new(llm_client, model);
 
     // Create test context with a simple message
+    // Контролируемый вход одного шага Brain, без доступных инструментов.
     let context = ThinkerContext {
         trace: vec![ChatMessage::User {
             content: ChatMessageContent::Text("Say hello".to_string()),
@@ -88,6 +157,7 @@ async fn test_coder_brain_think_simple() {
         "Brain should successfully process simple message {:?}",
         result
     );
+    // Первый unwrap для Result, второй — метод ThinkerDecision.
     let response = result.unwrap().unwrap();
     match response {
         ChatMessage::Assistant { content, .. } => {
@@ -102,6 +172,7 @@ async fn test_coder_brain_think_simple() {
 #[tokio::test]
 async fn test_coder_integration_simple_file_creation() {
     init_test_logging();
+    // Согласуем изменение общего CWD с другими участниками Mutex.
     let _guard = DIR_TEST_MUTEX.lock().await;
     // Create a temporary directory for this test
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
@@ -175,17 +246,20 @@ async fn test_multi_turn_conversation() {
     let mut agent = create_coder_agent_with_goal(goal).await;
 
     // get a controller
+    // Получаем канал управления до перемещения агента в задачу.
     let controller = agent.controller();
 
     ////////////// TURN 1
     // Run the agent with stdout event streaming
     println!("> {}", goal);
+    // Задача владеет agent; JoinHandle далее не ожидается.
     let _result = tokio::spawn(async move {
         agent
             .with_event_handler(StdoutEventManager::new())
             .run()
             .await
     });
+    // Результат ожидания игнорируется в текущем тесте.
     let _ = controller.wait_turn(None).await;
 
     // Verify the file was created
@@ -228,6 +302,7 @@ async fn test_coder_integration_bug_fix_task() {
     std::env::set_current_dir(temp_path).expect("Failed to change directory");
 
     // Create a buggy Python file
+    // Сырая строка содержит учебный Python-код; сама она его не исполняет.
     let buggy_code = r#"def calculate_average(numbers):
     total = 0
     for num in numbers:
@@ -276,6 +351,7 @@ if __name__ == "__main__":
     assert!(buggy_file_path.exists(), "calculator.py should still exist");
 
     // Read the fixed content
+    // Проверяем текст файла, а не результат запуска программы.
     let fixed_content = std::fs::read_to_string(&buggy_file_path)
         .expect("Should be able to read fixed calculator.py");
 

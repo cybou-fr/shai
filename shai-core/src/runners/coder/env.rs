@@ -1,9 +1,79 @@
+//! # Урок 92. Окружение агента: OS, Git, CWD и процессы
+//!
+//! Этот модуль собирает текстовые сведения для системного промпта.
+//! Модель не получает автоматическое знание об ОС или файловой
+//! системе: приложение сообщает ей снимок окружения.
+//! Такие данные полезны для выбора команд, но могут устареть,
+//! содержать конфиденциальные пути или недоверенный текст.
+//!
+//! get_working_dir вызывает env::current_dir(), возвращающий
+//! Result<PathBuf, io::Error>. map преобразует успешный путь
+//! через display().to_string(), unwrap_or_else подставляет
+//! сообщение при ошибке. display предназначен для представления
+//! пути, не обязательно для обратимого кодирования всех байтов.
+//!
+//! get_platform использует cfg!(target_os = ...), который
+//! вычисляет булево значение конфигурации сборки.
+//! Это отличается от #[cfg(...)]: атрибут исключает блок
+//! из компиляции, а cfg! возвращает bool в выражении.
+//! В get_os_version платформенные блоки используют атрибуты:
+//! Windows вызывает cmd /C ver, macOS — sw_vers,
+//! Linux читает /etc/os-release и при необходимости uname.
+//! Command::output синхронно запускает процесс и ждёт результат.
+//! .ok() теряет причину ошибки, String::from_utf8 возвращает
+//! Result при декодировании байтов stdout. В определении версии
+//! ОС отдельно не проверяется успешный exit status команд.
+//! Linux split('=').nth(1) — упрощённый разбор PRETTY_NAME,
+//! который не сохраняет последующие знаки равенства и не
+//! реализует полный синтаксис os-release.
+//!
+//! get_today использует локальное время Chrono. date_naive
+//! даёт календарную дату без часового пояса, format выбирает
+//! YYYY-MM-DD. Это снимок на момент вызова, не UTC-таймер.
+//!
+//! ## Git
+//!
+//! get_git_branch запускает git branch --show-current,
+//! get_git_status — git status --porcelain, get_git_log —
+//! git log --oneline -5. Porcelain — машинно ориентированный
+//! формат состояния. В этих функциях проверяется exit status,
+//! а затем декодируется stdout. При ошибке используется
+//! резервная строка. Пустая ветка в detached HEAD тоже
+//! может стать Unknown. Сообщения коммитов и имена файлов
+//! попадают в текст контекста, поэтому не являются доверенными
+//! инструкциями только потому, что пришли из Git.
+//!
+//! find_git_root начинает с текущего каталога и поднимается
+//! по родителям. &Path заимствует компонент исходного PathBuf,
+//! to_path_buf создаёт владеющее значение для возврата.
+//! ? над Option завершает поиск у корня файловой системы.
+//! Проверяется существование .git, а не его тип/содержимое:
+//! это позволяет обнаружить .git-файл worktree, но не
+//! доказывает корректность репозитория и не охватывает все
+//! конфигурации Git, например произвольный GIT_DIR.
+//!
+//! env_all_key вызывает env::vars(), отбрасывает значения
+//! через шаблон (key, _) и сортирует имена. Не выводить значения
+//! переменных полезно для защиты секретов, однако сами имена
+//! тоже могут раскрывать сведения об окружении.
+//! env::vars предполагает Unicode-представимые переменные;
+//! для произвольных системных строк существует vars_os.
+//! Синхронные команды не имеют явного тайм-аута или лимита вывода.
+//! Рабочий каталог и PATH влияют на их поведение.
+//!
+//! Тесты проверяют форму даты, допустимую платформу, строки Git
+//! и работу в текущем окружении. Они не создают собственный
+//! контролируемый Git-репозиторий для каждого сценария и не
+//! проверяют все ошибки внешних команд. В этом проходе тесты
+//! не запускались.
+
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Get the current working directory
 pub fn get_working_dir() -> String {
+    // CWD процесса; возможна системная ошибка получения пути.
     env::current_dir()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "Unknown".to_string())
@@ -16,6 +86,7 @@ pub fn is_git_repo() -> bool {
 
 /// Get the platform (OS family)
 pub fn get_platform() -> String {
+    // cfg! возвращает булево значение конфигурации компиляции.
     if cfg!(target_os = "windows") {
         "Windows".to_string()
     } else if cfg!(target_os = "macos") {
@@ -31,6 +102,7 @@ pub fn get_platform() -> String {
 
 /// Get OS version (simple approach)
 pub fn get_os_version() -> String {
+    // Атрибут cfg исключает неподходящую платформенную ветку.
     #[cfg(target_os = "windows")]
     {
         Command::new("cmd")
@@ -57,6 +129,7 @@ pub fn get_os_version() -> String {
     {
         use std::fs;
         // Try /etc/os-release first
+        // Читаем сведения дистрибутива из обычного текстового файла.
         if let Ok(content) = fs::read_to_string("/etc/os-release") {
             for line in content.lines() {
                 if line.starts_with("PRETTY_NAME=") {
@@ -90,11 +163,13 @@ pub fn get_os_version() -> String {
 pub fn get_today() -> String {
     use chrono::Local;
 
+    // Календарная дата локального часового пояса.
     Local::now().date_naive().format("%Y-%m-%d").to_string()
 }
 
 /// Get the current git branch
 pub fn get_git_branch() -> String {
+    // Синхронный запуск Git с отдельными аргументами.
     Command::new("git")
         .args(["branch", "--show-current"])
         .output()
@@ -113,6 +188,7 @@ pub fn get_git_branch() -> String {
 
 /// Get git status
 pub fn get_git_status() -> String {
+    // Машинно ориентированное представление рабочего дерева.
     Command::new("git")
         .args(["status", "--porcelain"])
         .output()
@@ -155,13 +231,17 @@ pub fn get_git_log() -> String {
 /// Walk up from the current directory to find the nearest `.git` directory.
 /// Returns the repository root path if found, otherwise `None`.
 pub fn find_git_root() -> Option<PathBuf> {
+    // Result -> Option, затем ранний выход при ошибке.
     let cwd = env::current_dir().ok()?;
+    // Заимствуем путь, не копируем его при каждом переходе.
     let mut current: &Path = &cwd;
     loop {
+        // Эвристика наличия .git, без проверки структуры репозитория.
         if current.join(".git").exists() {
             return Some(current.to_path_buf());
         }
         {
+            // Отсутствие родителя завершает поиск через ?.
             let parent = current.parent()?;
             current = parent
         }
@@ -170,6 +250,7 @@ pub fn find_git_root() -> Option<PathBuf> {
 
 /// Get all environment variable keys (not values for security)
 pub fn env_all_key() -> String {
+    // Сохраняем имена переменных, отбрасывая их значения.
     let mut keys: Vec<String> = env::vars().map(|(key, _)| key).collect();
     keys.sort();
     keys.join(", ")

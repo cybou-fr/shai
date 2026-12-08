@@ -142,6 +142,17 @@ limitations under the License.
 
 Практика: создать учебный Markdown-документ с name и description, проследить его обнаружение и загрузку. Сопоставить каталог навыков с полной инструкцией, разобрать приоритет project > global > built-in, сравнить include_str! и чтение файла во время выполнения. Затем проследить запрос к модели со схемой инструмента и отличить выбор tool call от его реального исполнения. Первый учебный проход каталога shai-core/src/tools/ завершён. Исполняемый код сохранён; тесты не запускались.
 
+## Часть XI. CoderBrain и формирование системного контекста
+
+89. [Runners: стратегии и тестовая инфраструктура](../../shai-core/src/runners/mod.rs).
+90. [Coder: структура модуля](../../shai-core/src/runners/coder/mod.rs).
+91. [CoderBrain: контекст, бюджет и следующее решение](../../shai-core/src/runners/coder/coder.rs).
+92. [Окружение, Git и платформенные команды](../../shai-core/src/runners/coder/env.rs).
+93. [Системный промпт, шаблоны, память и Plan Mode](../../shai-core/src/runners/coder/prompt.rs).
+94. [Интеграционные тесты CoderBrain и агента](../../shai-core/src/runners/coder/tests.rs).
+
+Практика: проследить один вызов Brain::next_step от ThinkerContext до ThinkerDecision. Разделить базовый кэш промпта и динамические дополнения; сопоставить мягкий бюджет с технической проверкой лимита вызовов, решение модели — с исполнением инструментов. Изучить источники окружения и проектного контекста, ограничения сокращения AGENTS.md, а также изоляцию интеграционных тестов. Все исходные строки промптов и исполняемый код сохранены.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -157,7 +168,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 87. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 93. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -247,11 +258,11 @@ limitations under the License.
 - [ ] [`shai-core/src/runners/clifixer/fix.rs`](../../shai-core/src/runners/clifixer/fix.rs)
 - [ ] [`shai-core/src/runners/clifixer/mod.rs`](../../shai-core/src/runners/clifixer/mod.rs)
 - [ ] [`shai-core/src/runners/clifixer/prompt.rs`](../../shai-core/src/runners/clifixer/prompt.rs)
-- [ ] [`shai-core/src/runners/coder/coder.rs`](../../shai-core/src/runners/coder/coder.rs)
-- [ ] [`shai-core/src/runners/coder/env.rs`](../../shai-core/src/runners/coder/env.rs)
-- [ ] [`shai-core/src/runners/coder/mod.rs`](../../shai-core/src/runners/coder/mod.rs)
-- [ ] [`shai-core/src/runners/coder/prompt.rs`](../../shai-core/src/runners/coder/prompt.rs)
-- [ ] [`shai-core/src/runners/coder/tests.rs`](../../shai-core/src/runners/coder/tests.rs)
+- [x] [`shai-core/src/runners/coder/coder.rs`](../../shai-core/src/runners/coder/coder.rs)
+- [x] [`shai-core/src/runners/coder/env.rs`](../../shai-core/src/runners/coder/env.rs)
+- [x] [`shai-core/src/runners/coder/mod.rs`](../../shai-core/src/runners/coder/mod.rs)
+- [x] [`shai-core/src/runners/coder/prompt.rs`](../../shai-core/src/runners/coder/prompt.rs)
+- [x] [`shai-core/src/runners/coder/tests.rs`](../../shai-core/src/runners/coder/tests.rs)
 - [ ] [`shai-core/src/runners/compacter/ansi.rs`](../../shai-core/src/runners/compacter/ansi.rs)
 - [ ] [`shai-core/src/runners/compacter/bash_aware.rs`](../../shai-core/src/runners/compacter/bash_aware.rs)
 - [ ] [`shai-core/src/runners/compacter/compact.rs`](../../shai-core/src/runners/compacter/compact.rs)
@@ -262,7 +273,7 @@ limitations under the License.
 - [ ] [`shai-core/src/runners/gerund/mod.rs`](../../shai-core/src/runners/gerund/mod.rs)
 - [ ] [`shai-core/src/runners/gerund/prompt.rs`](../../shai-core/src/runners/gerund/prompt.rs)
 - [ ] [`shai-core/src/runners/gerund/tests.rs`](../../shai-core/src/runners/gerund/tests.rs)
-- [ ] [`shai-core/src/runners/mod.rs`](../../shai-core/src/runners/mod.rs)
+- [x] [`shai-core/src/runners/mod.rs`](../../shai-core/src/runners/mod.rs)
 - [ ] [`shai-core/src/runners/searcher/mod.rs`](../../shai-core/src/runners/searcher/mod.rs)
 - [ ] [`shai-core/src/runners/searcher/prompt.rs`](../../shai-core/src/runners/searcher/prompt.rs)
 - [ ] [`shai-core/src/runners/searcher/searcher.rs`](../../shai-core/src/runners/searcher/searcher.rs)
