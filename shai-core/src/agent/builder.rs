@@ -1,3 +1,50 @@
+//! # Урок 21. Builder, внедрение зависимостей и конфигурация
+//!
+//! Builder собирает AgentCore из зависимостей: Brain, инструменты,
+//! разрешения, история, рабочий каталог, параметры сжатия и проверки.
+//! Паттерн Builder позволяет пошагово настроить сложный объект перед
+//! его созданием, вместо одного огромного вызова конструктора.
+//!
+//! Box<dyn Brain> и Box<dyn AnyTool> позволяют передавать реализации
+//! разных конкретных типов через единый интерфейс. Uuid::new_v4 создаёт
+//! случайный идентификатор; to_string выделяет строковое представление.
+//! Option<String> отличает отсутствие цели/каталога от пустой строки.
+//! Методы mut self -> Self принимают владение builder, изменяют поля и
+//! возвращают его: поэтому можно писать цепочку .goal(...).tools(...).build().
+//! impl Into<String> принимает любой тип, для которого определено такое
+//! преобразование. Метод default здесь асинхронный и возвращает Result;
+//! это не реализация стандартного trait Default.
+//!
+//! create выбирает конфигурацию по имени либо путь default.
+//! from_config создаёт клиента LLM, CoderBrain, общий журнал операций и
+//! набор инструментов, затем группирует имена для диагностики.
+//! HashMap::entry(...).or_default() предоставляет существующий Vec или
+//! создаёт пустой, после чего push добавляет имя.
+//!
+//! create_default_tools использует iterator, filter_map и collect:
+//! filter_map одновременно преобразует имя и пропускает None. В
+//! create_tools_from_config неизвестный явно настроенный builtin,
+//! напротив, считается ошибкой. Символ * выбирает весь набор; исключения
+//! отфильтровываются. Набор доступных инструментов не является сам по себе
+//! разрешением на их вызов: это задача отдельного слоя безопасности.
+//!
+//! MCP — Model Context Protocol, интерфейс подключения внешних инструментов.
+//! required различает обязательные и необязательные серверы. Для HTTP
+//! mcp_check_oauth проверяет существующий токен или пробует соединение
+//! без авторизации; при неудаче запускает OAuth. Неудачное соединение
+//! не обязательно доказывает проблему авторизации (возможна сеть).
+//! При получении новых токенов конфигурация сохраняется. Следует отдельно
+//! проверять защиту сохранённых credentials и обработку сетевых ошибок.
+//!
+//! for_sub_agent копирует содержимое ClaimManager под read guard,
+//! а не сохраняет тот же Arc разрешений в builder; todo_storage и
+//! fs_operation_log разделяются через Arc. История и бюджет создаются
+//! заново при build. Не следует выводить полную политику наследования
+//! разрешений только из английского комментария: изучите также вызывающий код.
+//!
+//! build потребляет builder, добавляет цель в историю при наличии и
+//! переносит поля в AgentCore::new. Создание объекта не равнозначно run().
+
 use openai_dive::v1::resources::chat::{ChatMessage, ChatMessageContent};
 use shai_llm::LlmClient;
 use std::sync::Arc;
@@ -21,6 +68,7 @@ use crate::tools::{
 use tracing::{debug, warn};
 
 /// Builder for AgentCore
+// Временный объект сборки владеет зависимостями до вызова build.
 pub struct AgentBuilder {
     pub session_id: String,
     pub brain: Box<dyn Brain>,
@@ -41,6 +89,7 @@ impl AgentBuilder {
     /// If None, creates a default agent with LLM from ShaiConfig
     /// If Some(name), loads agent from config file
     pub async fn create(config_name: Option<String>) -> Result<Self, AgentError> {
+        // Some содержит имя, None выбирает конфигурацию по умолчанию.
         match config_name {
             Some(name) => {
                 let config = AgentConfig::load(&name).map_err(|e| {
@@ -58,6 +107,7 @@ impl AgentBuilder {
     /// Create a default AgentBuilder using ShaiConfig LLM and default tools
     pub async fn default() -> Result<Self, AgentError> {
         // Get LLM from ShaiConfig
+        // Деструктурируем успешный кортеж; map_err переводит ошибку на уровень агента.
         let (llm_client, model) = ShaiConfig::get_llm().await.map_err(|e| {
             AgentError::ConfigurationError(format!("Failed to get LLM from config: {}", e))
         })?;
@@ -98,6 +148,7 @@ impl AgentBuilder {
     /// Sub-agents get their own `trace`, `tool_cache`, and `tool_budget` (fresh copies),
     /// but share `claims`, `todo_storage`, and `fs_operation_log` with the parent.
     pub async fn for_sub_agent(parent: &ToolContext, brain: Box<dyn Brain>) -> Self {
+        // Клонируем содержимое ClaimManager; это не clone самого Arc.
         let permissions = parent.claims.read().await.clone();
         Self {
             session_id: Uuid::new_v4().to_string(),
@@ -130,6 +181,7 @@ impl AgentBuilder {
 
         let tools: Vec<Box<dyn AnyTool>> = TOOL_NAMES
             .iter()
+            // None пропускается, Some(tool) становится элементом итогового Vec.
             .filter_map(|name| {
                 create_tool(
                     name,
@@ -176,6 +228,7 @@ impl AgentBuilder {
         self
     }
 
+    // Обобщённый аргумент преобразуется во владеющий String.
     pub fn working_dir(mut self, working_dir: impl Into<String>) -> Self {
         self.working_dir = Some(working_dir.into());
         self
@@ -188,6 +241,7 @@ impl AgentBuilder {
     }
 
     /// Build the AgentCore with required runtime fields
+    // self по значению: после build использовать прежний builder нельзя.
     pub fn build(mut self) -> AgentCore {
         if let Some(goal) = self.goal {
             self.trace.push(ChatMessage::User {
@@ -198,6 +252,7 @@ impl AgentBuilder {
 
         let todo_storage = self
             .todo_storage
+            // Лениво создаём хранилище, только если его не передали.
             .unwrap_or_else(|| Arc::new(TodoStorage::new()));
 
         AgentCore::new(
@@ -217,6 +272,7 @@ impl AgentBuilder {
     /// Create an AgentBuilder from an AgentConfig
     pub async fn from_config(mut config: AgentConfig) -> Result<Self, AgentError> {
         // Create LLM client from provider config using the utility method
+        // Общий владелец клиента для Brain и других использующих его объектов.
         let llm_client = Arc::new(
             LlmClient::create_provider(
                 &config.llm_provider.provider,
@@ -244,6 +300,7 @@ impl AgentBuilder {
 
         for tool in &tools {
             let group_name = tool.group().unwrap_or("unknown").to_string();
+            // Entry исключает ручное дублирование поиска и вставки пустого Vec.
             tool_groups.entry(group_name).or_default().push(tool.name());
         }
 
@@ -289,6 +346,7 @@ impl AgentBuilder {
         let todo_storage = Arc::new(TodoStorage::new());
 
         // Add builtin tools based on config
+        // if — выражение, возвращающее список имён в обеих ветвях.
         let builtin_tools_to_add = if config.tools.builtin.contains(&"*".to_string()) {
             TOOL_NAMES.to_vec()
         } else {
@@ -325,6 +383,7 @@ impl AgentBuilder {
 
         // Add MCP tools
         let mut config_changed = false;
+        // Заимствование с изменением: OAuth может обновить конфигурацию сервера.
         for (mcp_name, mcp_tool_config) in &mut config.tools.mcp {
             // Try to check OAuth and connect
             let oauth_result = Self::mcp_check_oauth(mcp_name, &mut mcp_tool_config.config).await;
@@ -355,6 +414,7 @@ impl AgentBuilder {
             let mcp_client = create_mcp_client(mcp_tool_config.config.clone());
             let mcp_tools_result = get_mcp_tools(mcp_client, mcp_name).await;
 
+            // Обязательная зависимость прерывает сборку; необязательная может быть пропущена.
             let all_mcp_tools = match mcp_tools_result {
                 Ok(tools) => tools,
                 Err(e) => {
@@ -403,6 +463,7 @@ impl AgentBuilder {
 
                 // Check if all enabled tools were found (only when not using wildcard)
                 for enabled_tool in &mcp_tool_config.enabled_tools {
+                    // Поиск идёт по общему накопленному списку, не только текущему серверу.
                     let found = tools.iter().any(|t| t.name() == *enabled_tool);
                     if !found {
                         if mcp_tool_config.required {
@@ -426,6 +487,7 @@ impl AgentBuilder {
         }
 
         // Save config if OAuth flow added new tokens
+        // Запись конфигурации выполняется только при отмеченном обновлении.
         if config_changed {
             config.save().map_err(|e| {
                 AgentError::ConfigurationError(format!("Failed to save agent config: {}", e))
@@ -444,8 +506,10 @@ impl AgentBuilder {
         let mut config_changed = false;
 
         // Only handle HTTP configs that might need OAuth
+        // Сопоставление по &mut позволяет менять поле auth исходной конфигурации.
         if let McpConfig::Http { url, auth } = mcp_config {
             let needs_new_token = match auth {
+                // Guard match добавляет логическое условие к варианту Some.
                 Some(token) if token.is_expired() => {
                     debug!(target: "agent::builder", "MCP '{}' token expired, refreshing...", mcp_name);
                     true
@@ -487,6 +551,7 @@ impl AgentBuilder {
                 match signin_oauth(&url_clone).await {
                     Ok(token) => {
                         debug!(target: "agent::builder", "MCP '{}' OAuth successful", mcp_name);
+                        // Разыменование изменяемой ссылки обновляет исходное поле.
                         *auth = Some(token);
                         config_changed = true;
                     }

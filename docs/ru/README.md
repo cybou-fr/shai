@@ -33,6 +33,15 @@ limitations under the License.
 
 Учебная цепочка: контроллер отправляет SentCommand через mpsc → агент отвечает через oneshot → Brain принимает решение → внутреннее событие BrainResult возвращает решение в машину состояний → публичные события уведомляют интерфейс. Не путать тайм-аут ожидания ответа с отменой вычисления.
 
+## Часть III. Ядро, сборка, разрешения и генерация кода
+
+20. [AgentCore](../../shai-core/src/agent/agent.rs): владение, каналы, кэши, бюджет, главный цикл и диспетчеризация команд.
+21. [AgentBuilder](../../shai-core/src/agent/builder.rs): Builder, внедрение зависимостей, конфигурация, MCP и OAuth.
+22. [ClaimManager](../../shai-core/src/agent/claims.rs): авторизация, сравнение JSON, регулярные выражения, хранение и тесты.
+23. [Процедурный макрос tool](../../shai-macros/src/lib.rs): TokenStream, AST, syn, quote, генерация traits и схем параметров.
+
+Практика чтения: проследить SendUserInput от контроллера до Running, найти создание контекста Brain, затем определить, где регистрация инструмента отличается от выдачи разрешения. Отдельно сопоставить реализацию #[tool] с её сгенерированным интерфейсом. Наблюдения о возможных дефектах в комментариях не являются исправлениями.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -48,7 +57,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 18. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 22. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -109,10 +118,10 @@ limitations under the License.
 - [x] [`shai-core/src/agent/actions/brain.rs`](../../shai-core/src/agent/actions/brain.rs)
 - [x] [`shai-core/src/agent/actions/mod.rs`](../../shai-core/src/agent/actions/mod.rs)
 - [ ] [`shai-core/src/agent/actions/tools.rs`](../../shai-core/src/agent/actions/tools.rs)
-- [ ] [`shai-core/src/agent/agent.rs`](../../shai-core/src/agent/agent.rs)
+- [x] [`shai-core/src/agent/agent.rs`](../../shai-core/src/agent/agent.rs)
 - [x] [`shai-core/src/agent/brain.rs`](../../shai-core/src/agent/brain.rs)
-- [ ] [`shai-core/src/agent/builder.rs`](../../shai-core/src/agent/builder.rs)
-- [ ] [`shai-core/src/agent/claims.rs`](../../shai-core/src/agent/claims.rs)
+- [x] [`shai-core/src/agent/builder.rs`](../../shai-core/src/agent/builder.rs)
+- [x] [`shai-core/src/agent/claims.rs`](../../shai-core/src/agent/claims.rs)
 - [x] [`shai-core/src/agent/error.rs`](../../shai-core/src/agent/error.rs)
 - [x] [`shai-core/src/agent/events.rs`](../../shai-core/src/agent/events.rs)
 - [x] [`shai-core/src/agent/mod.rs`](../../shai-core/src/agent/mod.rs)
@@ -283,4 +292,4 @@ limitations under the License.
 - [ ] [`shai-llm/src/tool/test_so.rs`](../../shai-llm/src/tool/test_so.rs)
 - [ ] [`shai-llm/src/tool/tool.rs`](../../shai-llm/src/tool/tool.rs)
 - [ ] [`shai-macros/Cargo.toml`](../../shai-macros/Cargo.toml)
-- [ ] [`shai-macros/src/lib.rs`](../../shai-macros/src/lib.rs)
+- [x] [`shai-macros/src/lib.rs`](../../shai-macros/src/lib.rs)

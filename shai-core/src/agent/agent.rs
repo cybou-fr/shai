@@ -1,3 +1,68 @@
+//! # Урок 20. AgentCore — центральный цикл AI-агента
+//!
+//! Этот файл связывает интерфейс Agent, Brain, историю сообщений,
+//! состояния, инструменты, разрешения и два вида каналов. Это оркестратор:
+//! он не реализует сам языковую модель и не содержит все инструменты.
+//!
+//! ## Типы и владение
+//!
+//! Agent — trait, то есть контракт для реализаций. Self: Sized ограничивает
+//! методы, принимающие self по значению, конкретными размерными типами.
+//! Box<dyn Brain> владеет объектом неизвестного при компиляции конкретного
+//! типа; dyn означает динамическую диспетчеризацию. Arc позволяет нескольким
+//! задачам владеть одним ресурсом; RwLock координирует чтение и запись.
+//! Комбинация Arc<RwLock<Box<dyn Brain>>> не эквивалентна трём копиям Brain:
+//! это общее владение объектом, доступ к которому защищён блокировкой.
+//! Vec<Arc<dyn AnyTool>> хранит список общих дескрипторов инструментов.
+//! Клонирование Vec создаёт новый список, но Arc внутри делят объекты.
+//!
+//! AgentResult — итог выполнения с историей. ToolCallInfo — метаданные
+//! для сжатия, ToolCache — кэш команд/чтения и словарь метаданных.
+//! ToolBudget хранит общий счётчик и локальные значения лимитов.
+//! ToolContext объединяет ресурсы, необходимые фоновым задачам инструментов.
+//! AgentSocket содержит необязательные половины канала команд.
+//!
+//! ## Жизненный цикл
+//!
+//! new создаёт Starting, внутренний broadcast-канал и общие ресурсы.
+//! controller лениво создаёт mpsc, watch — публичный broadcast. В отличие
+//! от mpsc, broadcast предоставляет каждому подписчику собственный receiver.
+//! Кольцевой буфер на 1024 элемента не гарантирует доставку медленному
+//! подписчику: recv может вернуть Lagged. while let Ok прекращает такой
+//! цикл даже при временном отставании, а не только при закрытии канала.
+//!
+//! start сначала обрабатывает AgentInitialized. В Running проверяет
+//! команды без блокировки и инициирует ThinkingStart, если команда не
+//! обработана. В других состояниях select! ожидает команду либо событие.
+//! При Paused без IO завершает работу успешно. Completed возвращает итог;
+//! Failed возвращает Err. Установление нового состояния и публикация
+//! StatusChanged выполняются в set_state; отдельной таблицы разрешённых
+//! переходов внутри этого метода нет.
+//!
+//! ## Команды
+//!
+//! handle_command распаковывает SentCommand, сопоставляет AgentRequest,
+//! формирует AgentResponse и отправляет его через oneshot. WaitTurn
+//! отдаёт канал отдельной задаче, чтобы не блокировать основной цикл.
+//! При пользовательском вводе сбрасывается счётчик и добавляется сообщение.
+//! Regenerate удаляет хвост истории до последнего User. LoadTrace расширяет
+//! историю, но сам явно не устанавливает Paused, в отличие от StopCurrentTask.
+//! Операции .and({...}) вычисляют правый аргумент даже при Err слева:
+//! это не ленивое and_then. Некоторые результаты обработки событий
+//! игнорируются через _ =, поэтому их ошибки не всегда доходят до run.
+//!
+//! ## Инварианты для проверки
+//!
+//! try_increment проверяет и меняет счётчик под одним write guard,
+//! но сравнивает только старое значение с max. Поэтому гарантия строгого
+//! потолка для группы вызовов требует отдельной проверки. Завершение
+//! broadcast recv с Lagged также требует отличать от закрытия канала.
+//! Логирование команд и событий может включать историю и данные инструментов.
+//! Эти наблюдения описывают существующий код, а не исправления.
+//!
+//! Связанные уроки: protocol.rs, events.rs, states/, actions/brain.rs,
+//! actions/tools.rs, builder.rs, claims.rs.
+
 use crate::agent::ClaimManager;
 use crate::tools::fs::operation_log::FsOperationLog;
 use crate::tools::AnyTool;
@@ -23,6 +88,7 @@ use crate::config::agent::{CompactionConfig, VerificationConfig};
 
 /// Trait defining the public interface for agents
 #[async_trait]
+// Контракт: реализации должны удовлетворять обоим потоковым ограничениям.
 pub trait Agent: Send + Sync {
     /// Start the agent execution (blocking until completion)
     async fn run(&mut self) -> Result<AgentResult, AgentError>;
@@ -51,6 +117,7 @@ pub trait Agent: Send + Sync {
 
 /// Result of a completed agent
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Итог содержит собственную историю Vec, а не ссылку на живой trace.
 pub struct AgentResult {
     pub success: bool,
     pub message: String,
@@ -68,6 +135,7 @@ pub struct ToolCallInfo {
 /// Caches tool execution results for duplicate detection and smart compaction.
 /// All fields are behind Arc so the struct is cheaply cloneable for sub-agents.
 #[derive(Clone)]
+// Arc делит хранилища между клонами; блокировки защищают сами коллекции.
 pub struct ToolCache {
     /// Cache of recently executed bash commands for duplicate detection
     pub command_cache: Arc<RwLock<Vec<(String, String)>>>,
@@ -104,6 +172,7 @@ pub struct ToolBudget {
 }
 
 impl ToolBudget {
+    // map преобразует Some, оставляя None без изменений.
     pub fn new(max_calls: Option<usize>) -> Self {
         Self {
             count: Arc::new(RwLock::new(0)),
@@ -113,6 +182,7 @@ impl ToolBudget {
     }
 
     pub async fn increment(&self, n: usize) {
+        // Разыменование write guard даёт изменяемый доступ к счётчику.
         *self.count.write().await += n;
     }
 
@@ -130,12 +200,14 @@ impl ToolBudget {
     /// Atomically checks the limit and increments by `n` if not at limit.
     /// Returns `false` if at limit (count unchanged), `true` if increment succeeded.
     pub async fn try_increment(&self, n: usize) -> bool {
+        // Один guard исключает гонку между проверкой и инкрементом.
         let mut count = self.count.write().await;
         if let Some(max) = self.max_calls {
             if *count >= max {
                 return false;
             }
         }
+        // Проверка выше сравнивает старое значение; строгий предел группы не обеспечен.
         *count += n;
         true
     }
@@ -144,6 +216,7 @@ impl ToolBudget {
 /// Bundles shared state passed to tool coroutines.
 /// All fields are behind Arc/Vec so the struct is cheaply cloneable for sub-agents.
 #[derive(Clone)]
+// Общий контекст фоновых задач; Clone не означает глубокую копию всех ресурсов.
 pub struct ToolContext {
     // Communication
     pub public_event_tx: Option<broadcast::Sender<AgentEvent>>,
@@ -163,6 +236,7 @@ pub struct ToolContext {
 }
 
 /// Core agent implementation that orchestrates any Thinker implementation
+// Основной владелец текущего состояния и получателя внутренних событий.
 pub struct AgentCore {
     pub session_id: String,
 
@@ -202,6 +276,7 @@ impl AgentCore {
         working_dir: Option<String>,
         todo_storage: Arc<crate::tools::todo::TodoStorage>,
     ) -> Self {
+        // Канал broadcast с ограниченной ёмкостью хранения сообщений.
         let (internal_tx, internal_rx) = broadcast::channel(1024);
         let tool_cache = ToolCache::new(&compaction_config);
         let tool_budget = ToolBudget::new(compaction_config.max_tool_calls_per_turn);
@@ -220,6 +295,7 @@ impl AgentCore {
                 public_event_tx: None,
                 internal_tx,
                 available_tools: available_tools
+                    // into_iter потребляет Vec и передаёт владение его элементами.
                     .into_iter()
                     .map(|t| Arc::from(t) as Arc<dyn AnyTool>)
                     .collect(),
@@ -256,6 +332,7 @@ impl AgentCore {
 }
 
 #[async_trait]
+// Реализация контракта Agent для конкретного типа AgentCore.
 impl Agent for AgentCore {
     /// Start the agent execution (blocking until completion)
     async fn run(&mut self) -> Result<AgentResult, AgentError> {
@@ -300,6 +377,7 @@ impl Agent for AgentCore {
 impl AgentCore {
     /// Get a new controller
     pub fn controller(&mut self) -> AgentController {
+        // Канал создаётся лениво, когда появляется первый контроллер.
         if self.socket.rx_command.is_none() {
             let (tx_command, rx_command) = mpsc::unbounded_channel();
             self.socket.tx_command = Some(tx_command);
@@ -320,6 +398,7 @@ impl AgentCore {
     /// Get a new event channel
     pub fn watch(&mut self) -> broadcast::Receiver<AgentEvent> {
         self.assert_socket_created();
+        // as_ref заимствует Option, subscribe создаёт независимый receiver.
         self.tool_ctx.public_event_tx.as_ref().unwrap().subscribe()
     }
 
@@ -331,6 +410,7 @@ impl AgentCore {
         self.assert_socket_created();
         let mut rx = self.tool_ctx.public_event_tx.as_ref().unwrap().subscribe();
         _ = tokio::spawn(async move {
+            // При любой ошибке recv цикл завершается, включая Lagged.
             while let Ok(e) = rx.recv().await {
                 handler(e);
             }
@@ -346,6 +426,7 @@ impl AgentCore {
         self.assert_socket_created();
         let mut rx = self.tool_ctx.public_event_tx.as_ref().unwrap().subscribe();
         _ = tokio::spawn(async move {
+            // Асинхронный обработчик может задерживать чтение следующих событий.
             while let Ok(event) = rx.recv().await {
                 handler.handle_event(event).await;
             }
@@ -357,6 +438,7 @@ impl AgentCore {
     async fn handle_wait_turn(&mut self, response_channel: oneshot::Sender<AgentResponse>) {
         self.assert_socket_created();
         let mut rx = self.tool_ctx.public_event_tx.as_ref().unwrap().subscribe();
+        // Подписка уже создана; сначала проверяем текущий снимок состояния.
         let current_state = self.state.to_public();
 
         // Check if already paused
@@ -366,6 +448,7 @@ impl AgentCore {
         }
 
         tokio::spawn(async move {
+            // loop — выражение: break со значением формирует итоговый ответ.
             let response = loop {
                 match rx.recv().await {
                     Ok(AgentEvent::StatusChanged { new_status, .. }) => {
@@ -407,6 +490,7 @@ impl AgentCore {
 
     /// Main execution loop with single command receiver
     async fn start(&mut self) -> Result<AgentResult, AgentError> {
+        // ? распространяет ошибку инициализации до вызывающей стороны.
         self.handle_event(InternalAgentEvent::AgentInitialized)
             .await?;
 
@@ -439,6 +523,7 @@ impl AgentCore {
             // Special handling for Running state - check for commands but don't automatically start thinking
             if matches!(self.state, InternalAgentState::Running) {
                 // Check for pending commands (non-blocking)
+                // ref mut заимствует receiver, не перемещая его из Option.
                 if let Some(ref mut rx_command) = self.socket.rx_command {
                     if let Ok(command) = rx_command.try_recv() {
                         _ = self.handle_command(command).await;
@@ -462,6 +547,7 @@ impl AgentCore {
                         Some(ref mut rx) => rx.recv().await,
                         None => {
                             debug!(target: "agent::command", "command channel is closed.");
+                            // Future, который никогда не готов: ветвь без канала не срабатывает.
                             std::future::pending().await // Never resolves
                         }
                     }
@@ -487,11 +573,13 @@ impl AgentCore {
     /// Handle a command
     async fn handle_command(&mut self, command: SentCommand) -> Result<(), AgentError> {
         debug!(target: "agent::command", event = ?command);
+        // Деструктуризация переносит команду и одноразовый sender в локальные имена.
         let SentCommand {
             command,
             backchannel,
         } = command;
 
+        // match формирует Result ответа; ниже ошибки преобразуются в AgentResponse.
         let res = match command {
             AgentRequest::Droping => {
                 if let Some(ref mut rx_command) = self.socket.rx_command {
@@ -527,12 +615,14 @@ impl AgentCore {
                 let enabled = guard.is_plan_mode();
                 Ok(AgentResponse::PlanModeStatus { enabled })
             }
+            // Даже пустой список передаётся setter; это не отдельный запрос чтения.
             AgentRequest::SetActivePrompts(prompts) => {
                 let mut guard = self.tool_ctx.claims.write().await;
                 guard.set_active_prompts(prompts);
                 let prompts = guard.active_prompts().to_vec();
                 Ok(AgentResponse::PromptsStatus { prompts })
             }
+            // .and принимает уже вычисленный аргумент, включая побочные эффекты блока.
             AgentRequest::Terminate => {
                 self.handle_event(InternalAgentEvent::CancelTask)
                     .await
@@ -557,6 +647,7 @@ impl AgentCore {
                         // from the last user message
                         {
                             let mut trace = self.tool_ctx.trace.write().await;
+                            // Удаляем сообщения с конца до User или исчерпания Vec.
                             while let Some(msg) = trace.last() {
                                 match msg {
                                     ChatMessage::User { .. } => break,
@@ -579,6 +670,7 @@ impl AgentCore {
                 })
             }
             AgentRequest::SetTemperature { temperature } => {
+                // Присваивание через guard: здесь нет проверки диапазона temperature.
                 *self.temperature.write().await = temperature;
                 Ok(AgentResponse::Temperature { temperature })
             }
@@ -619,6 +711,7 @@ impl AgentCore {
                         Ok(AgentResponse::Ack)
                     })
             }
+            // extend дополняет историю; явного вызова set_state(Paused) в ветви нет.
             AgentRequest::LoadTrace { messages } => {
                 self.handle_event(InternalAgentEvent::CancelTask)
                     .await
@@ -660,11 +753,13 @@ impl AgentCore {
                     .map_err(|_| AgentError::SessionClosed)?;
                 Ok(AgentResponse::Ack)
             }
+            // Канал ответа перемещается в отдельный обработчик.
             AgentRequest::WaitTurn => {
                 self.handle_wait_turn(backchannel).await;
                 return Ok(()); // We handle the response in the spawned task
             }
         }
+        // Ошибка становится значением протокола, а не обязательно Err контроллера.
         .unwrap_or_else(|e| AgentResponse::Error {
             error: e.to_string(),
         });
@@ -677,6 +772,7 @@ impl AgentCore {
     /// Handle an event
     async fn handle_event(&mut self, event: InternalAgentEvent) -> Result<(), AgentError> {
         debug!(target: "agent::internal_event", event = ?event);
+        // Диспетчеризация по состоянию: поля Processing здесь не извлекаются.
         match self.state {
             InternalAgentState::Starting => self.state_starting_handle_event(event).await,
             InternalAgentState::Running => self.state_running_handle_event(event).await,
@@ -706,6 +802,7 @@ impl AgentCore {
             })
             .await;
 
+        // Публикация StatusChanged выполнена выше, затем заменяется внутреннее состояние.
         self.state = to_state;
     }
 

@@ -1,3 +1,50 @@
+//! # Урок 22. Разрешения: авторизация, JSON и fail-closed
+//!
+//! ClaimManager хранит разрешения инструментов и режимы агента.
+//! Авторизация отвечает на вопрос, разрешено ли действие; это не
+//! аутентификация личности пользователя и не изоляция процесса ОС.
+//! Наличие разрешения здесь не доказывает безопасность всей операции.
+//!
+//! Permission содержит имя инструмента, стратегию сравнения, JSON
+//! параметров, время выдачи, признак session_only и описание.
+//! serde_json::Value — enum динамических JSON-значений, включая Object,
+//! Array, String, Number, Bool и Null. &str — заимствованный строковый
+//! срез, String — владеющая строка. &Value позволяет сравнивать без копии.
+//!
+//! Exact сравнивает весь JSON, Partial — наличие и равенство каждого
+//! поля шаблона на верхнем уровне; это не рекурсивное сравнение объектов.
+//! Glob по названию напоминает файловые шаблоны, но фактически использует
+//! regex::Regex. Проверка регулярного выражения не равна проверке
+//! канонического пути или границ разрешённого каталога. Необходимо
+//! рассматривать параметры как недоверенные данные.
+//!
+//! При отсутствии совпадения обычный режим is_permitted возвращает false.
+//! В текущем порядке проверок sudo_mode имеет приоритет над deny_all.
+//! Это нужно сопоставить с отдельными проверками в коде исполнения.
+//! Режим sudo приложения не запускает Unix sudo и не меняет права процесса.
+//! При некорректном шаблоне Glob текущий код пропускает соответствующее
+//! ограничение. Для security-sensitive политики предпочтительно отдельно
+//! проверять допустимость правил и не трактовать ошибку разбора как успех.
+//! Эти замечания — задачи для будущего аудита и регрессионных тестов.
+//!
+//! Vec<Permission> хранит правила; iter() даёт ссылки, any() прекращает
+//! перебор при первом совпадении, filter() отбирает элементы, collect()
+//! собирает результат, retain() меняет список на месте.
+//! get_permissions_for_tool возвращает Vec<&Permission>: сами разрешения
+//! не копируются, а их lifetime связан с заимствованием менеджера.
+//!
+//! Сохранение: PathBuf владеет путём; только постоянные разрешения
+//! сериализуются в JSON. std::fs выполняет синхронный ввод-вывод.
+//! load_from_file добавляет правила в существующий список, не заменяя его.
+//! Отсутствие файла трактуется как пустой источник. Код не показывает
+//! атомарную замену файла при записи или установку прав доступа к нему.
+//!
+//! В конце — тесты. #[cfg(test)] включает модуль при тестовой компиляции,
+//! #[test] регистрирует отдельную функцию, assert! проверяет bool,
+//! assert_eq! — равенство с диагностикой. json! строит Value из литерала.
+//! Тесты демонстрируют примеры поведения, но сами по себе не доказывают
+//! полноту защиты. Запуск: cargo test -p shai-core claims.
+
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -5,6 +52,7 @@ use std::path::PathBuf;
 
 /// Match strategy for permission checking
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+// #[default] ниже выбирает вариант для MatchStrategy::default().
 pub enum MatchStrategy {
     /// Exact match - entire JSON must match exactly
     #[default]
@@ -17,6 +65,7 @@ pub enum MatchStrategy {
 
 /// A Permission represents a granted permission for a specific tool and parameter pattern
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Правило связывает имя инструмента и ограничение на его параметры.
 pub struct Permission {
     pub tool_name: String,
     pub match_strategy: MatchStrategy,
@@ -44,6 +93,7 @@ impl Permission {
     }
 
     /// Add a description
+    // Цепочный метод потребляет self и возвращает обновлённый объект.
     pub fn with_description(mut self, description: String) -> Self {
         self.description = Some(description);
         self
@@ -51,6 +101,7 @@ impl Permission {
 
     /// Check if this permission matches the given tool call parameters
     pub fn matches(&self, tool_name: &str, call_params: &serde_json::Value) -> bool {
+        // Имя проверяется до сравнения параметров: другой инструмент не совпадает.
         if self.tool_name != tool_name {
             return false;
         }
@@ -63,6 +114,7 @@ impl Permission {
     }
 
     fn matches_exact(&self, call_params: &serde_json::Value) -> bool {
+        // Сравнение заимствованных JSON-значений, без копирования.
         &self.parameters == call_params
     }
 
@@ -74,6 +126,7 @@ impl Permission {
             return false;
         };
 
+        // Проверяем поля правила, дополнительные поля вызова здесь не проверяются.
         for (key, perm_value) in perm_obj {
             match call_obj.get(key) {
                 Some(call_value) if call_value == perm_value => continue,
@@ -91,6 +144,7 @@ impl Permission {
             return false;
         };
 
+        // Сопоставление использует регулярные выражения, а не glob библиотеки.
         for (key, perm_pattern) in perm_obj {
             let Some(perm_pattern_str) = perm_pattern.as_str() else {
                 continue;
@@ -119,6 +173,7 @@ impl Permission {
 
 /// Permission Manager for storing and retrieving permissions
 #[derive(Debug, Clone)]
+// Поля закрыты для внешних модулей; изменения проходят через методы.
 pub struct ClaimManager {
     permissions: Vec<Permission>,
     config_file: Option<PathBuf>,
@@ -220,6 +275,7 @@ impl ClaimManager {
     /// Check if a tool call is permitted
     pub fn is_permitted(&self, tool_name: &str, parameters: &serde_json::Value) -> bool {
         // Sudo mode bypasses all permission checks
+        // Порядок проверок определяет приоритет политик; это нужно тестировать.
         if self.sudo_mode {
             return true;
         }
@@ -231,10 +287,12 @@ impl ClaimManager {
 
         self.permissions
             .iter()
+            // any прекращает итерацию при первом true; пустой список даёт false.
             .any(|perm| perm.matches(tool_name, parameters))
     }
 
     /// Get all permissions for a specific tool
+    // Vec владеет ссылками, а не самими Permission; их lifetime связан с self.
     pub fn get_permissions_for_tool(&self, tool_name: &str) -> Vec<&Permission> {
         self.permissions
             .iter()
@@ -244,6 +302,7 @@ impl ClaimManager {
 
     /// Remove session-only permissions (called when session ends)
     pub fn clear_session_permissions(&mut self) {
+        // retain удаляет элементы, для которых предикат ложен.
         self.permissions.retain(|perm| !perm.session_only);
     }
 
@@ -270,6 +329,7 @@ impl ClaimManager {
     /// Save permissions to JSON file (if config file is set)
     pub fn save_to_file(&self) -> Result<(), PermissionError> {
         if let Some(path) = &self.config_file {
+            // Сохраняем только правила, предназначенные для следующих сессий.
             let persistent_permissions: Vec<&Permission> = self
                 .permissions
                 .iter()
@@ -279,6 +339,7 @@ impl ClaimManager {
             let json_str = serde_json::to_string_pretty(&persistent_permissions)
                 .map_err(PermissionError::Serialization)?;
 
+            // Обычная синхронная запись; атомарная замена здесь не реализована.
             std::fs::write(path, json_str).map_err(PermissionError::FileAccess)?;
 
             Ok(())
@@ -296,10 +357,12 @@ impl ClaimManager {
 
             let json_str = std::fs::read_to_string(path).map_err(PermissionError::FileAccess)?;
 
+            // Аннотация типа определяет, во что serde должен десериализовать JSON.
             let loaded_permissions: Vec<Permission> =
                 serde_json::from_str(&json_str).map_err(PermissionError::Serialization)?;
 
             // Only load non-session permissions from file
+            // Перемещаем постоянные правила в существующий список.
             for permission in loaded_permissions {
                 if !permission.session_only {
                     self.permissions.push(permission);
@@ -313,6 +376,7 @@ impl ClaimManager {
     }
 }
 
+// Стандартный trait Default делегирует создание конструктору new.
 impl Default for ClaimManager {
     fn default() -> Self {
         Self::new()
@@ -335,6 +399,7 @@ pub enum PermissionError {
     NoConfigFile,
 
     #[error("File access error: {0}")]
+    // thiserror генерирует From<std::io::Error> для данного варианта.
     FileAccess(#[from] std::io::Error),
 
     #[error("Serialization error: {0}")]
@@ -345,6 +410,7 @@ pub enum PermissionError {
 }
 
 #[cfg(test)]
+// Тесты ниже фиксируют наблюдаемое поведение правил и режимов.
 mod tests {
     use super::*;
 
@@ -414,6 +480,7 @@ mod tests {
     }
 
     #[test]
+    // Проверяем обязательные поля, различающиеся значения и отсутствие поля.
     fn test_partial_match() {
         let permission = Permission::new(
             "test_tool".to_string(),
@@ -451,6 +518,7 @@ mod tests {
     }
 
     #[test]
+    // Сырые строки r"..." позволяют писать обратную косую черту без экранирования.
     fn test_glob_match() {
         let permission = Permission::new(
             "test_tool".to_string(),
