@@ -307,6 +307,21 @@ limitations under the License.
 
 Практика: проследить выбор ветки Cli::parse для подкоманды, --prompt, piped stdin и TUI; различить compile-time cfg и runtime выбор. Объяснить приоритет --tools/--remove, разницу между полным набором и allowlist, между stdout/stderr и exit code. Разобрать конфигурацию из сети, импорт инструкций, raw mode и подтверждение предложенной команды. Исходная логика сохранена. Сборка, тесты, сеть и команды не запускались.
 
+## Часть XXIV. Unix IPC, PTY и shell-интеграция
+
+189. [FC: архитектура локальной истории](../../shai-cli/src/fc/mod.rs).
+190. [MessagePack и framing UnixStream](../../shai-cli/src/fc/protocol.rs).
+191. [Синхронный IPC-клиент](../../shai-cli/src/fc/client.rs).
+192. [Ring Buffer и собственный Serde](../../shai-cli/src/fc/history.rs).
+193. [UnixListener, конкуренция и статистика](../../shai-cli/src/fc/server.rs).
+194. [Тестирование локального IPC](../../shai-cli/src/fc/tests.rs).
+195. [Shell: архитектура PTY](../../shai-cli/src/shell/mod.rs).
+196. [Termios, ioctl и RAII](../../shai-cli/src/shell/terminal.rs).
+197. [PTY, fork/exec, FFI и владение дескрипторами](../../shai-cli/src/shell/pty.rs).
+198. [Shell hooks, обнаружение и история](../../shai-cli/src/shell/rc.rs).
+
+Практика: нарисовать frame с четырёхбайтовой длиной little-endian, проследить вытеснение кольцевого буфера и различать отсутствие exit code и успех. Сопоставить RawFd и OwnedFd, String и CString, Drop и асинхронную/потоковую очистку. Проследить master/slave, fork/exec, termios и SIGWINCH. Проверить границы доверия локального сокета и shell hooks. Все десять Rust-файлов fc и shell прошли первый учебный проход. Исходное поведение сохранено; сборка, тесты, shell и IPC не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -322,26 +337,26 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 183. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 193. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
 - [x] [`shai-cli/Cargo.toml`](../../shai-cli/Cargo.toml)
-- [ ] [`shai-cli/src/fc/client.rs`](../../shai-cli/src/fc/client.rs)
-- [ ] [`shai-cli/src/fc/history.rs`](../../shai-cli/src/fc/history.rs)
-- [ ] [`shai-cli/src/fc/mod.rs`](../../shai-cli/src/fc/mod.rs)
-- [ ] [`shai-cli/src/fc/protocol.rs`](../../shai-cli/src/fc/protocol.rs)
-- [ ] [`shai-cli/src/fc/server.rs`](../../shai-cli/src/fc/server.rs)
-- [ ] [`shai-cli/src/fc/tests.rs`](../../shai-cli/src/fc/tests.rs)
+- [x] [`shai-cli/src/fc/client.rs`](../../shai-cli/src/fc/client.rs)
+- [x] [`shai-cli/src/fc/history.rs`](../../shai-cli/src/fc/history.rs)
+- [x] [`shai-cli/src/fc/mod.rs`](../../shai-cli/src/fc/mod.rs)
+- [x] [`shai-cli/src/fc/protocol.rs`](../../shai-cli/src/fc/protocol.rs)
+- [x] [`shai-cli/src/fc/server.rs`](../../shai-cli/src/fc/server.rs)
+- [x] [`shai-cli/src/fc/tests.rs`](../../shai-cli/src/fc/tests.rs)
 - [x] [`shai-cli/src/headless/app.rs`](../../shai-cli/src/headless/app.rs)
 - [x] [`shai-cli/src/headless/mod.rs`](../../shai-cli/src/headless/mod.rs)
 - [x] [`shai-cli/src/headless/tools.rs`](../../shai-cli/src/headless/tools.rs)
 - [x] [`shai-cli/src/import.rs`](../../shai-cli/src/import.rs)
 - [x] [`shai-cli/src/main.rs`](../../shai-cli/src/main.rs)
-- [ ] [`shai-cli/src/shell/mod.rs`](../../shai-cli/src/shell/mod.rs)
-- [ ] [`shai-cli/src/shell/pty.rs`](../../shai-cli/src/shell/pty.rs)
-- [ ] [`shai-cli/src/shell/rc.rs`](../../shai-cli/src/shell/rc.rs)
-- [ ] [`shai-cli/src/shell/terminal.rs`](../../shai-cli/src/shell/terminal.rs)
+- [x] [`shai-cli/src/shell/mod.rs`](../../shai-cli/src/shell/mod.rs)
+- [x] [`shai-cli/src/shell/pty.rs`](../../shai-cli/src/shell/pty.rs)
+- [x] [`shai-cli/src/shell/rc.rs`](../../shai-cli/src/shell/rc.rs)
+- [x] [`shai-cli/src/shell/terminal.rs`](../../shai-cli/src/shell/terminal.rs)
 - [ ] [`shai-cli/src/tui/agent_meta.rs`](../../shai-cli/src/tui/agent_meta.rs)
 - [ ] [`shai-cli/src/tui/agent_picker.rs`](../../shai-cli/src/tui/agent_picker.rs)
 - [ ] [`shai-cli/src/tui/agent_state.rs`](../../shai-cli/src/tui/agent_state.rs)
