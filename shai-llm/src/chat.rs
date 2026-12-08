@@ -442,7 +442,7 @@ impl ChatClient {
                         }
                     }
                     // Ошибка становится элементом Stream, не внешним Result.
-            Err(e) => yield Err(APIError::StreamError(e.to_string())),
+                    Err(e) => yield Err(APIError::StreamError(e.to_string())),
                 }
             }
         };
