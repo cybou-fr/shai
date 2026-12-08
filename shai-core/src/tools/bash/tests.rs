@@ -1,3 +1,42 @@
+//! # Урок 30. Регрессионные тесты процессов, времени и Unicode
+//!
+//! Этот файл проверяет BashTool через его публичный trait Tool.
+//! #[test] — обычный тест, #[tokio::test] — тест с асинхронным runtime.
+//! Tool::execute(&tool, params, None).await явно вызывает метод trait;
+//! None означает отсутствие токена отмены у данного вызова.
+//! assert! проверяет логическое условие, assert_eq! — равенство значений.
+//! panic! завершает тест ошибкой; expect и unwrap удобны при ожидаемом
+//! инварианте теста, но для рабочего кода требуют отдельного обоснования.
+//!
+//! isolated_dir возвращает TempDir и путь. TempDir удаляет каталог при
+//! Drop, поэтому guard нужно удерживать до завершения команды.
+//! Имя _wd_guard с подчёркиванием подавляет предупреждение об отсутствии
+//! использования, но сохраняет владение ресурсом; это не то же самое,
+//! что шаблон _, немедленно отбрасывающий значение.
+//!
+//! Тесты разбиты по наблюдаемому поведению: capability, регистрация,
+//! успешный вывод и метаданные, тайм-аут с частичным выводом,
+//! значения по умолчанию, нулевой запрос модели и ограничение max.
+//! Временные проверки сравнивают elapsed с запасом, потому что
+//! планировщик и нагрузка системы не гарантируют точное время запуска.
+//! Тесты ограничения буфера создают большой искусственный вывод,
+//! проверяют маркер обрезки и сохранение хвоста. Некоторые из них
+//! зависят от наличия python3 в окружении; сам инструмент написан на Rust.
+//!
+//! UTF-8: евро занимает три байта; тесты проверяют сохранение границ
+//! при удалении начала буфера и чтении порциями. U+FFFD — символ замены
+//! некорректного UTF-8. raw string r#"..."# позволяет хранить кавычки
+//! и обратные косые черты в строке Rust без дополнительного экранирования.
+//! Срезы строк по байтам требуют корректных UTF-8 границ; в диагностических
+//! сообщениях некоторых assert используются потенциально хрупкие срезы.
+//! if let с отсутствующим else проверяет внутренние поля только
+//! при совпадении варианта. Читайте его вместе с предыдущим assert.
+//!
+//! Тесты здесь проверяют конкретные сценарии, не все комбинации отмены,
+//! потомков процессов и платформ. Для запуска: cargo test -p shai-core
+//! (либо фильтр по имени теста). В данном документационном проходе они
+//! не выполнялись.
+
 use super::bash::BashTool;
 use super::structs::{resolve_timeout_secs, BashToolConfig, BashToolParams};
 use crate::tools::{Tool, ToolCapability};
@@ -6,6 +45,7 @@ use shai_llm::ToolDescription;
 use std::collections::HashMap;
 use std::time::Instant;
 
+// Помощник извлекает текст ошибки, иначе использует Debug.
 fn error_text(result: &crate::tools::types::ToolResult) -> String {
     match result {
         crate::tools::types::ToolResult::Error { error, .. } => error.clone(),
@@ -18,6 +58,7 @@ fn error_text(result: &crate::tools::types::ToolResult) -> String {
 /// `TempDir` that is later deleted; a child inheriting that cwd prints
 /// `shell-init: error retrieving current directory` on stderr, which the tool
 /// appends to stdout. Keep the returned `TempDir` alive for the whole test.
+// Возвращаем владельца каталога вместе со строкой пути.
 fn isolated_dir() -> (tempfile::TempDir, Option<String>) {
     let dir = tempfile::TempDir::new().expect("temp working dir");
     let path = dir.path().to_string_lossy().into_owned();
@@ -25,6 +66,7 @@ fn isolated_dir() -> (tempfile::TempDir, Option<String>) {
 }
 
 #[test]
+// Проверяем декларативные capability, а не изоляцию ОС.
 fn test_bash_tool_permissions() {
     let tool = BashTool::new();
     let perms = tool.capabilities();
@@ -42,6 +84,7 @@ async fn test_bash_tool_creation() {
 }
 
 #[tokio::test]
+// Интеграционный по поведению тест запуска реальной команды.
 async fn test_bash_tool_execution() {
     let tool = BashTool::new();
     let params = BashToolParams {
@@ -65,6 +108,7 @@ async fn test_bash_tool_execution() {
 }
 
 #[tokio::test]
+// Проверяем завершение в пределах времени и сохранение диагностики.
 async fn test_timeout_keeps_partial_stdout() {
     let tool = BashTool::new();
     let params = BashToolParams {
@@ -116,6 +160,7 @@ async fn test_timeout_keeps_partial_stdout() {
 }
 
 #[tokio::test]
+// Отсутствующий timeout наследует политику конфигурации.
 async fn test_omitted_timeout_uses_default_from_config() {
     let tool = BashTool::with_config(BashToolConfig {
         default_timeout_secs: 1,
@@ -135,6 +180,7 @@ async fn test_omitted_timeout_uses_default_from_config() {
 }
 
 #[tokio::test]
+// Ноль от модели не отменяет обычный таймер.
 async fn test_model_timeout_zero_uses_default_not_unlimited() {
     // A model passing timeout:0 must not disable the hang fix.
     let tool = BashTool::with_config(BashToolConfig {
@@ -160,6 +206,7 @@ async fn test_model_timeout_zero_uses_default_not_unlimited() {
 }
 
 #[tokio::test]
+// Проверяем верхнее ограничение запрошенной длительности.
 async fn test_max_timeout_caps_huge_value() {
     let tool = BashTool::with_config(BashToolConfig {
         default_timeout_secs: 300,
@@ -184,6 +231,7 @@ async fn test_max_timeout_caps_huge_value() {
 }
 
 #[tokio::test]
+// Большой синтетический вывод проверяет ограничение памяти.
 async fn test_drain_buffer_bounded_under_flood() {
     // Flooding stdout must not grow the drain buffer without bound.
     let tool = BashTool::with_config(BashToolConfig {
@@ -214,6 +262,7 @@ async fn test_drain_buffer_bounded_under_flood() {
 }
 
 #[tokio::test]
+// Проверка корректной границы многобайтового символа при обрезке.
 async fn test_drain_truncation_keeps_utf8_char_boundary() {
     // 30000 x 3-byte '€' = 90000 bytes; excess (24464) is not a
     // multiple of 3, so a naive cut would start mid-character.
@@ -238,6 +287,7 @@ async fn test_drain_truncation_keeps_utf8_char_boundary() {
 }
 
 #[tokio::test]
+// Даже успешный результат должен явно сообщать об обрезке.
 async fn test_drain_truncation_marker_on_success_over_cap() {
     // A successful command >64KiB must keep the tail, drop the head,
     // and surface a clear truncation marker (not silent).
@@ -290,6 +340,7 @@ fn test_resolve_timeout_helpers_exported() {
 }
 
 #[tokio::test]
+// Проверяем декодирование после накопления байтов, не по отдельным chunk.
 async fn test_utf8_multibyte_split_across_8kb_boundary() {
     // Force a 3-byte UTF-8 codepoint (€ = e2 82 ac) to straddle the
     // 8192-byte read boundary so per-chunk decoding would corrupt it.

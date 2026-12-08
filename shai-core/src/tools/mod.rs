@@ -1,3 +1,31 @@
+//! # Урок 25. Реестр инструментов и фабрика
+//!
+//! Этот файл объявляет подсистемы инструментов и формирует публичный API.
+//! pub use позволяет пользователю импортировать типы через tools::...,
+//! не зная внутреннего дерева модулей. #[cfg(test)] исключает тестовый
+//! модуль из обычной сборки. Макрос tool импортирован из shai_macros.
+//!
+//! TOOL_NAMES — константный срез строковых срезов. Символ & означает
+//! заимствование, [T] — срез, а &[T] — ссылка на него. Строковые литералы
+//! имеют статическое время жизни. Порядок имён фиксирован в исходнике.
+//!
+//! create_tool — фабрика: по строковому имени выбирает конструктор
+//! конкретного инструмента, упаковывает его в Box<dyn AnyTool> и возвращает
+//! Some. Неизвестное имя даёт None. match здесь является выражением,
+//! значение ветви становится возвращаемым значением функции.
+//! Box владеет объектом в куче, dyn AnyTool скрывает конкретный тип.
+//!
+//! Аргументы fs_log и todo_storage — Arc общих ресурсов; ветка match
+//! может переместить переданный Arc в нужный инструмент. to_vec создаёт
+//! собственную копию списка исключений; clone копирует конфигурацию Bash.
+//! Регистрация не означает выдачу разрешения на выполнение.
+//!
+//! McpServerStatus отражает итог попытки подключения: имя, connected,
+//! число инструментов и необязательная ошибка. Это диагностический тип,
+//! не доказательство доверия серверу. Тесты проверяют регистрацию memory
+//! и классификацию её операций как Write. Добавляя новый builtin, нужно
+//! синхронизировать список имён и фабрику, проверить схему и capability.
+
 pub mod bash;
 pub mod fetch;
 pub mod frontmatter;
@@ -37,6 +65,7 @@ pub use todo::{
 
 /// Names of all built-in tools, in deterministic order.
 /// To add a new tool, add its name here and add a match arm in `create_tool()`.
+// Источник имён встроенных инструментов для построителя агента.
 pub const TOOL_NAMES: &[&str] = &[
     "bash",
     "edit",
@@ -54,6 +83,7 @@ pub const TOOL_NAMES: &[&str] = &[
 
 /// Factory function to create a built-in tool by name.
 /// Returns `None` if the tool name is not recognized.
+// Фабрика возвращает общий интерфейс, скрывая конкретный тип.
 pub fn create_tool(
     name: &str,
     fs_log: std::sync::Arc<FsOperationLog>,
@@ -61,6 +91,7 @@ pub fn create_tool(
     exclude_patterns: &[String],
     bash_config: &BashToolConfig,
 ) -> Option<Box<dyn AnyTool>> {
+    // Ветви используют разные типы, приведённые к Box<dyn AnyTool>.
     match name {
         "bash" => Some(Box::new(BashTool::with_config(bash_config.clone()))),
         "edit" => Some(Box::new(EditTool::new(fs_log))),
@@ -82,6 +113,7 @@ pub fn create_tool(
 
 /// Status of an MCP server connection attempt.
 #[derive(Debug, Clone)]
+// Диагностический снимок, а не разрешение на использование MCP.
 pub struct McpServerStatus {
     pub name: String,
     pub connected: bool,
@@ -94,6 +126,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    // Тестовая фабрика: неизвестное имя считается нарушением инварианта.
     fn make_tool(name: &str) -> Box<dyn AnyTool> {
         let fs_log = Arc::new(FsOperationLog::new());
         let todo_storage = Arc::new(TodoStorage::new());

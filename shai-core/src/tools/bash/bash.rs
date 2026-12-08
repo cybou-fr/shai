@@ -1,3 +1,67 @@
+//! # Урок 29. Системное программирование: дочерние процессы и потоки
+//!
+//! BashTool запускает shell в окружении процесса SHAI. Это не sandbox:
+//! набор Read/Write/Network описывает возможности для слоя разрешений,
+//! но не изолирует файловую систему, сеть и права операционной системы.
+//! Описание инструмента для LLM — инструкция, не механизм принуждения.
+//!
+//! ## Процесс и каналы ввода-вывода
+//!
+//! tokio::process::Command — асинхронный интерфейс создания процесса.
+//! Command::new выбирает исполняемый файл; args передаёт аргументы.
+//! bash -c интерпретирует строку как программу shell, поэтому нельзя
+//! считать произвольную строку модели безопасными аргументами программы.
+//! current_dir задаёт начальный каталог, а env добавляет переменные
+//! к окружению. stdout и stderr перенаправляются в pipe, stdin — null.
+//! spawn запускает процесс и возвращает Child; wait ожидает завершения.
+//! В Unix создаётся отдельная группа процессов. #[cfg(unix)] означает
+//! условную компиляцию, а не проверку платформы во время выполнения.
+//!
+//! ## Буферы, владение и UTF-8
+//!
+//! stdout и stderr читаются отдельными асинхронными задачами, чтобы
+//! процесс не блокировался на заполненных pipe. DrainBuf хранит Vec<u8>
+//! и флаг обрезки. u8 — байт; [0u8; 8192] — массив из 8192 нулевых байтов.
+//! Arc делит буфер между задачами, std::sync::Mutex предоставляет
+//! эксклюзивный доступ. Блокировка удерживается только в синхронном
+//! участке чтения, не через await. Это существенно для Tokio.
+//! read(&mut chunk).await возвращает число прочитанных байтов:
+//! Ok(0) означает конец потока, Err — ошибку. Буфер хранит хвост
+//! до 64 KiB на каждый поток, а не весь вывод процесса.
+//! Vec::drain удаляет диапазон элементов; маска битов распознаёт
+//! байты продолжения UTF-8 на границе обрезки. Декодирование один раз
+//! при snapshot сохраняет символы, разделённые между порциями чтения.
+//! from_utf8_lossy заменяет недопустимые последовательности на U+FFFD.
+//! String::len считает байты, chars().count — Unicode scalar values,
+//! не графемы (видимые пользователю составные символы).
+//!
+//! ## Отмена и время
+//!
+//! Instant измеряет прошедшее время; Duration представляет длительность.
+//! tokio::select! ожидает завершение процесса, сигнал отмены либо таймер.
+//! При отсутствии токена или таймера pending создаёт Future, который
+//! не завершится сам. На ветвях отмены и тайм-аута код пытается остановить
+//! группу Unix-процессов и дождаться ребёнка; unsafe используется для FFI
+//! libc, поскольку компилятор не проверяет контракт внешнего вызова.
+//! Это не гарантия остановки всех потомков на каждой платформе.
+//! finish_readers ограничивает ожидание задач чтения и при необходимости
+//! прерывает их. Отмена внешнего Future и достижение собственной ветви
+//! отмены — разные события: жизненный цикл Child нужно проверять отдельно.
+//! Чтение pipe после нормального выхода тоже ограничено по времени.
+//!
+//! ## Интерфейс инструмента
+//!
+//! #[tool] генерирует Tool и ToolDescription (см. shai-macros/src/lib.rs).
+//! execute преобразует выход процесса в ToolResult: код 0 считается
+//! успехом, ненулевой — ошибкой; наличие stderr само по себе не означает
+//! неуспех. Метаданные включают время, команду, код выхода и настройки.
+//! Секреты в окружении или команде могут оказаться в метаданных и журналах.
+//! При ошибке запуска или тайм-ауте формируется отдельный Error.
+//! Флаг timed_out определяется поиском текста ошибки, а не отдельным
+//! типом ошибки: это хрупкая граница классификации.
+//! Для будущего аудита полезны проверки очистки процессов, ограничения
+//! вывода, сохранения частичной диагностики и конфиденциальности.
+
 use super::structs::{resolve_timeout_secs, BashToolConfig, BashToolParams};
 use crate::tools::{tool, ToolResult};
 use serde_json::json;
@@ -21,6 +85,7 @@ pub(crate) fn drain_truncation_marker() -> String {
     )
 }
 
+// Байтовый буфер: текст декодируется только при снятии снимка.
 struct DrainBuf {
     bytes: Vec<u8>,
     truncated: bool,
@@ -60,10 +125,12 @@ impl BashTool {
         &self.config
     }
 
+    // Платформозависимая очистка дочернего процесса.
     async fn kill_process_group(child: &mut tokio::process::Child) {
         #[cfg(unix)]
         {
             if let Some(pid) = child.id() {
+                // FFI-вызов libc требует соблюдения контракта внешней функции.
                 unsafe {
                     libc::kill(-(pid as i32), libc::SIGTERM);
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -80,16 +147,20 @@ impl BashTool {
     /// still report what was emitted before the process was killed.
     /// Bytes are decoded once at snapshot time so multibyte UTF-8 characters
     /// split across read chunks are not corrupted.
+    // R — обобщённый тип читаемого асинхронного потока.
     async fn drain_pipe<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
         reader: R,
         buf: Arc<Mutex<DrainBuf>>,
     ) {
         let mut reader = BufReader::new(reader);
+        // Массив фиксированного размера, инициализированный нулями.
         let mut chunk = [0u8; 8192];
         loop {
             match reader.read(&mut chunk).await {
+                // Ноль прочитанных байтов означает EOF для pipe.
                 Ok(0) => break,
                 Ok(n) => {
+                    // Синхронный Mutex guard не переносится через await.
                     if let Ok(mut guard) = buf.lock() {
                         guard.bytes.extend_from_slice(&chunk[..n]);
                         // Bound growth: keep only the trailing DRAIN_BUFFER_MAX_BYTES
@@ -103,6 +174,7 @@ impl BashTool {
                                 .take(3)
                                 .take_while(|b| (**b & 0xC0) == 0x80)
                                 .count();
+                            // Удаляем начало диапазона, сохраняя границу UTF-8.
                             guard.bytes.drain(..excess + skip);
                             guard.truncated = true;
                         }
@@ -118,6 +190,7 @@ impl BashTool {
             Ok(g) => g,
             Err(_) => return String::new(),
         };
+        // Cow<str>: при корректном UTF-8 может заимствовать байты.
         let body = String::from_utf8_lossy(&guard.bytes);
         if guard.truncated {
             format!("{}{}", drain_truncation_marker(), body)
@@ -138,6 +211,7 @@ impl BashTool {
             let _ = (&mut *stderr_task).await;
         };
         if tokio::time::timeout(wait, drain).await.is_err() {
+            // Запрос отмены задачи чтения; ниже ожидаем завершения.
             stdout_task.abort();
             stderr_task.abort();
             let _ = stdout_task.await;
@@ -198,6 +272,7 @@ impl BashTool {
 
         let effective_timeout = resolve_timeout_secs(params.timeout, &self.config);
 
+        // Создаём конфигурацию процесса; запуск произойдёт при spawn.
         let mut cmd = Command::new("bash");
         cmd.args(["-c", &params.command]);
 
@@ -209,6 +284,7 @@ impl BashTool {
             cmd.env(key, value);
         }
 
+        // Отдельные каналы вывода; stdin закрыт для обычного ввода.
         cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null());
@@ -216,11 +292,13 @@ impl BashTool {
         #[cfg(unix)]
         cmd.process_group(0);
 
+        // ? распространяет системную ошибку запуска.
         let mut child = cmd.spawn()?;
 
         let stdout_buf = Arc::new(Mutex::new(DrainBuf::new()));
         let stderr_buf = Arc::new(Mutex::new(DrainBuf::new()));
 
+        // Option::take перемещает поток из Child, оставляя None.
         let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
         let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
         let mut stdout_task = {
@@ -236,6 +314,7 @@ impl BashTool {
             })
         };
 
+        // Future сигнала отмены либо бесконечного ожидания.
         let cancel_future = async {
             if let Some(token) = cancel_token {
                 token.cancelled().await;
@@ -252,12 +331,14 @@ impl BashTool {
             }
         };
 
+        // Только одна ветвь продолжает выполнение после выбора.
         tokio::select! {
             wait_result = child.wait() => {
                 let exit_status = wait_result?;
                 // Process exited: wait for readers to finish draining the pipes.
                 // Still bound the wait so a leaked descendant cannot hang us forever.
                 Self::finish_readers(&mut stdout_task, &mut stderr_task, Duration::from_millis(200)).await;
+                // При отсутствии числового кода используется -1.
                 let exit_code = exit_status.code().unwrap_or(-1);
                 Ok((Self::snapshot(&stdout_buf), Self::snapshot(&stderr_buf), exit_code))
             }
@@ -323,6 +404,7 @@ impl BashTool {
         params: BashToolParams,
         cancel_token: Option<CancellationToken>,
     ) -> ToolResult {
+        // Монотонные часы для измерения длительности, не календарная дата.
         let start_time = Instant::now();
         let effective_timeout = resolve_timeout_secs(params.timeout, &self.config);
 
@@ -347,6 +429,7 @@ impl BashTool {
                     metadata.insert("working_dir".to_string(), json!(working_dir));
                 }
 
+                // Метаданные окружения могут быть чувствительными.
                 if !params.env.is_empty() {
                     metadata.insert("env_vars".to_string(), json!(params.env));
                 }
@@ -376,6 +459,7 @@ impl BashTool {
                     format!("{}\n--- STDERR ---\n{}", stdout, stderr)
                 };
 
+                // Статус процесса определяет Success или Error.
                 if exit_code == 0 {
                     ToolResult::Success {
                         output,

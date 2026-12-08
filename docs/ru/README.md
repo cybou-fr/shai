@@ -42,6 +42,18 @@ limitations under the License.
 
 Практика чтения: проследить SendUserInput от контроллера до Running, найти создание контекста Brain, затем определить, где регистрация инструмента отличается от выдачи разрешения. Отдельно сопоставить реализацию #[tool] с её сгенерированным интерфейсом. Наблюдения о возможных дефектах в комментариях не являются исправлениями.
 
+## Часть IV. Инструменты и системное программирование
+
+24. [Tool и AnyTool](../../shai-core/src/tools/types.rs): ассоциированные типы, blanket impl, trait objects, JSON, схемы.
+25. [Реестр инструментов](../../shai-core/src/tools/mod.rs): фабрика, константы, повторные экспорты.
+26. [Исполнение инструментов](../../shai-core/src/agent/actions/tools.rs): конкурентные задачи, кэш, разрешения, события.
+27. [Модуль Bash](../../shai-core/src/tools/bash/mod.rs): организация реализации и тестов.
+28. [Параметры Bash](../../shai-core/src/tools/bash/structs.rs): serde, Option, настройки тайм-аутов.
+29. [Дочерние процессы](../../shai-core/src/tools/bash/bash.rs): Tokio, pipe, Mutex, UTF-8, FFI, отмена и диагностика.
+30. [Тесты Bash](../../shai-core/src/tools/bash/tests.rs): временные каталоги, таймеры, метаданные, ограничение буферов.
+
+Практика: проследить безвредный вызов от JSON до ToolResult и соответствующего события. Сопоставить типизированные параметры со сгенерированной схемой. Различать capability, фактическое разрешение и изоляцию ОС. Проверить тестами инварианты отмены и ограничения ресурсов; документационный проход не изменяет исполняемый код.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -57,7 +69,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 22. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 29. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -117,7 +129,7 @@ limitations under the License.
 - [ ] [`shai-core/examples/oauth_test.rs`](../../shai-core/examples/oauth_test.rs)
 - [x] [`shai-core/src/agent/actions/brain.rs`](../../shai-core/src/agent/actions/brain.rs)
 - [x] [`shai-core/src/agent/actions/mod.rs`](../../shai-core/src/agent/actions/mod.rs)
-- [ ] [`shai-core/src/agent/actions/tools.rs`](../../shai-core/src/agent/actions/tools.rs)
+- [x] [`shai-core/src/agent/actions/tools.rs`](../../shai-core/src/agent/actions/tools.rs)
 - [x] [`shai-core/src/agent/agent.rs`](../../shai-core/src/agent/agent.rs)
 - [x] [`shai-core/src/agent/brain.rs`](../../shai-core/src/agent/brain.rs)
 - [x] [`shai-core/src/agent/builder.rs`](../../shai-core/src/agent/builder.rs)
@@ -169,10 +181,10 @@ limitations under the License.
 - [ ] [`shai-core/src/runners/searcher/tests.rs`](../../shai-core/src/runners/searcher/tests.rs)
 - [ ] [`shai-core/src/session/mod.rs`](../../shai-core/src/session/mod.rs)
 - [ ] [`shai-core/src/session/persist.rs`](../../shai-core/src/session/persist.rs)
-- [ ] [`shai-core/src/tools/bash/bash.rs`](../../shai-core/src/tools/bash/bash.rs)
-- [ ] [`shai-core/src/tools/bash/mod.rs`](../../shai-core/src/tools/bash/mod.rs)
-- [ ] [`shai-core/src/tools/bash/structs.rs`](../../shai-core/src/tools/bash/structs.rs)
-- [ ] [`shai-core/src/tools/bash/tests.rs`](../../shai-core/src/tools/bash/tests.rs)
+- [x] [`shai-core/src/tools/bash/bash.rs`](../../shai-core/src/tools/bash/bash.rs)
+- [x] [`shai-core/src/tools/bash/mod.rs`](../../shai-core/src/tools/bash/mod.rs)
+- [x] [`shai-core/src/tools/bash/structs.rs`](../../shai-core/src/tools/bash/structs.rs)
+- [x] [`shai-core/src/tools/bash/tests.rs`](../../shai-core/src/tools/bash/tests.rs)
 - [ ] [`shai-core/src/tools/fetch/fetch.rs`](../../shai-core/src/tools/fetch/fetch.rs)
 - [ ] [`shai-core/src/tools/fetch/mod.rs`](../../shai-core/src/tools/fetch/mod.rs)
 - [ ] [`shai-core/src/tools/fetch/structs.rs`](../../shai-core/src/tools/fetch/structs.rs)
@@ -220,7 +232,7 @@ limitations under the License.
 - [ ] [`shai-core/src/tools/memory/mod.rs`](../../shai-core/src/tools/memory/mod.rs)
 - [ ] [`shai-core/src/tools/memory/structs.rs`](../../shai-core/src/tools/memory/structs.rs)
 - [ ] [`shai-core/src/tools/memory/tests.rs`](../../shai-core/src/tools/memory/tests.rs)
-- [ ] [`shai-core/src/tools/mod.rs`](../../shai-core/src/tools/mod.rs)
+- [x] [`shai-core/src/tools/mod.rs`](../../shai-core/src/tools/mod.rs)
 - [ ] [`shai-core/src/tools/prompts/discovery.rs`](../../shai-core/src/tools/prompts/discovery.rs)
 - [ ] [`shai-core/src/tools/prompts/mod.rs`](../../shai-core/src/tools/prompts/mod.rs)
 - [ ] [`shai-core/src/tools/skills/builtin.rs`](../../shai-core/src/tools/skills/builtin.rs)
@@ -232,7 +244,7 @@ limitations under the License.
 - [ ] [`shai-core/src/tools/todo/structs.rs`](../../shai-core/src/tools/todo/structs.rs)
 - [ ] [`shai-core/src/tools/todo/tests.rs`](../../shai-core/src/tools/todo/tests.rs)
 - [ ] [`shai-core/src/tools/todo/todo.rs`](../../shai-core/src/tools/todo/todo.rs)
-- [ ] [`shai-core/src/tools/types.rs`](../../shai-core/src/tools/types.rs)
+- [x] [`shai-core/src/tools/types.rs`](../../shai-core/src/tools/types.rs)
 - [ ] [`shai-http/Cargo.toml`](../../shai-http/Cargo.toml)
 - [ ] [`shai-http/src/apis/mod.rs`](../../shai-http/src/apis/mod.rs)
 - [ ] [`shai-http/src/apis/openai/completion/formatter.rs`](../../shai-http/src/apis/openai/completion/formatter.rs)

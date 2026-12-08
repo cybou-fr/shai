@@ -1,3 +1,77 @@
+//! # Урок 26. Исполнение инструментов: задачи, разрешения, кэш и история
+//!
+//! Файл получает структурированные вызовы модели, находит инструменты,
+//! координирует выполнение, события и запись результатов. В отличие от
+//! Brain, этот слой может инициировать реальные внешние действия.
+//!
+//! ## Параллельность
+//!
+//! spawn_tools создаёт общий CancellationToken и отдельную Tokio-задачу
+//! для каждого вызова. JoinHandle<T> — дескриптор результата задачи:
+//! .await возвращает Result<T, JoinError>, поэтому ошибка самой задачи
+//! отличается от ошибки инструмента. Последовательное ожидание handles
+//! не делает уже запущенные задачи последовательными. Булев результат
+//! агрегирует отказы; JoinError в этом агрегаторе не считается отказом.
+//! При отмене ожидание группы прекращается; drop JoinHandle сам по себе
+//! не останавливает задачу. Реальное завершение зависит от cancellation
+//! и очистки ресурсов в конкретном инструменте.
+//!
+//! ## Подготовка вызова и кэш
+//!
+//! tool_exist десериализует JSON и ищет инструмент по имени.
+//! Некоторые модели присылают JSON внутри строки: код допускает второй
+//! разбор. Разрешение псевдонима не равно разрешению на операцию.
+//! При отсутствии инструмента в историю добавляется Tool-сообщение
+//! с исходным id, чтобы модель получила ответ на собственный вызов.
+//! Рабочий каталог агента подставляется для Bash только при отсутствии
+//! соответствующего ключа; явное значение сохраняется.
+//!
+//! Кэши используются для повторных Bash и read. Option, and_then, map,
+//! find и collect позволяют строить цепочки преобразований без ручного
+//! разбора каждого промежуточного значения. Ключи и результаты — строки.
+//! При cache hit новый результат создаётся как Success без исполнения.
+//! Кэш — оптимизация, не доказательство актуальности или авторизации.
+//!
+//! ## Разрешения
+//!
+//! spawn_tool_exec принимает решение по capability, sudo и интерактивному
+//! запросу. Read или пустой список меток допускаются автоматически.
+//! Plan Mode не реализован здесь как абсолютный запрет записи: текущие
+//! тесты демонстрируют запрос подтверждения для Bash и возможность
+//! выполнения после согласия. ClaimManager::is_permitted в этом методе
+//! не вызывается; нельзя считать политику claims.rs единственным источником
+//! фактического поведения. Без интерактивного канала требующий разрешения
+//! вызов отклоняется. Preview выполняется до получения согласия, поэтому
+//! его реализация должна быть безопасной и не изменять данные.
+//!
+//! request_permission_if_needed отправляет событие с уникальным id
+//! и ожидает совпадающий ответ либо отмену. Ok(true), Ok(false) и Err
+//! различают разрешение, отказ и ошибку preview. Условный guard match
+//! сопоставляет request_id. AllowAlways здесь принимается как разрешение
+//! на текущий вызов; само сохранение постоянного правила нужно искать
+//! на стороне обработчиков пользовательского ответа.
+//!
+//! ## Результат и диагностика
+//!
+//! Результат преобразуется в строку, сжимается, добавляется в историю
+//! с tool_call_id, затем публикуется событие завершения. len() у String
+//! возвращает байты UTF-8, не количество символов или токенов LLM.
+//! Метаданные кэша сохраняют имя и основной параметр для сжатия истории.
+//! TodoUpdated позволяет интерфейсу получить обновлённый список задач.
+//!
+//! ## Вопросы для проверки архитектуры
+//!
+//! Следует проверить политику кэширования ошибок и побочных эффектов,
+//! соответствие cache key контексту запуска, актуальность файловых
+//! результатов, порядок проверки разрешений, отмену и обработку JoinError.
+//! Параллельные операции над одним ресурсом требуют отдельной координации.
+//! Эти наблюдения — направления защитного аудита, не исправления.
+//!
+//! Тесты в конце используют временные файлы, реальные безопасные команды
+//! и имитацию ответов пользователя. #[tokio::test] создаёт runtime,
+//! в котором выполняется async-тест. Они фиксируют существующую семантику,
+//! а не доказывают безопасность всех инструментов.
+
 use std::sync::Arc;
 
 use crate::agent::{
@@ -24,6 +98,7 @@ impl AgentCore {
         let tool_ctx = self.tool_ctx.clone();
 
         // Spawn a task to wait for all tool executions
+        // Коллекция дескрипторов уже запускаемых задач.
         let mut join_handles = Vec::new();
 
         // Spawn all tool executions
@@ -41,6 +116,7 @@ impl AgentCore {
                 any_denied = async {
                     // wait for all tools completion and collect denial status
                     let mut result = false;
+                    // Ожидаем результаты ранее запущенных задач; ошибки join пропускаются.
                     for handle in join_handles {
                         if let Ok(was_denied) = handle.await {
                             result = result || was_denied;
@@ -78,6 +154,7 @@ impl AgentCore {
             let working_dir = &tool_ctx.working_dir;
             let todo_storage = &tool_ctx.todo_storage;
 
+            // Сохраняем идентификатор для диагностики после перемещения tc.
             let tc_for_error = tc.clone();
             match Self::tool_exist(tool_ctx.available_tools.clone(), tc) {
                 // tool does not exist, we fail immediately
@@ -111,6 +188,7 @@ impl AgentCore {
                     if call.tool_name == "bash" {
                         if let Some(dir) = &working_dir {
                             if let Some(obj) = call.parameters.as_object_mut() {
+                                // Entry сохраняет явно переданное значение.
                                 obj.entry("working_dir")
                                     .or_insert(serde_json::Value::String(dir.clone()));
                             }
@@ -128,6 +206,7 @@ impl AgentCore {
                     }
 
                     // Normalize command for cache lookup (bash only)
+                    // Формируется ключ для оптимизации повторных запросов.
                     let normalized_command = if call.tool_name == "bash" {
                         call.parameters
                             .get("command")
@@ -190,6 +269,7 @@ impl AgentCore {
                     };
 
                     // Execute or use cached result
+                    // Cache hit возвращает сохранённый результат вместо запуска инструмента.
                     let result: ToolResult = if let Some(cached) = cached_output {
                         ToolResult::success(cached)
                     } else if let Some(ref cached) = cached_read {
@@ -206,6 +286,7 @@ impl AgentCore {
                         );
 
                         // wait for result (or for cancellation)
+                        // Различаем ошибку JoinHandle и результат самого инструмента.
                         let exec_result = tokio::select! {
                             join_result = tool_handle => {
                                 match join_result {
@@ -230,6 +311,7 @@ impl AgentCore {
                                 &exec_result.to_string(),
                                 compaction_config,
                             );
+                            // Write guard защищает обновление списка кэшированных результатов.
                             let mut cache = tool_cache.command_cache.write().await;
                             cache.push((cmd.clone(), compacted));
                             if cache.len() > tool_cache.max_cached_commands {
@@ -289,6 +371,7 @@ impl AgentCore {
                             };
                             if !edited_paths.is_empty() {
                                 let mut cache = tool_cache.read_cache.write().await;
+                                // Инвалидация оставляет только ключи, не совпавшие с условием.
                                 cache.retain(|(key, _)| {
                                     !edited_paths
                                         .iter()
@@ -301,6 +384,7 @@ impl AgentCore {
                     };
 
                     // Compact and push result to trace
+                    // Display преобразует enum результата в текст для модели.
                     let raw_output = result.to_string();
                     let compacted_output = compact_tool_result(
                         &call.tool_name,
@@ -326,6 +410,7 @@ impl AgentCore {
                     };
 
                     // Emit tool call finish event
+                    // Проверяем отдельный вариант Denied до перемещения result в событие.
                     let tool_was_denied = result.is_denied();
                     info!(target: "agent::tool_completed", call = ?tc_for_error.function.name.clone(), result = ?result);
                     // Capture the resolved name before `call` moves into ToolCallCompleted.
@@ -371,11 +456,13 @@ impl AgentCore {
             // Sudo mode allows all tools without asking
             // Plan mode is read-only: write-capable tools fall through to the
             // permission prompt instead of being auto-allowed
+            // Проверка классификации приложения, не системная песочница.
             let can_run = tool.capabilities().is_empty()
                 || tool.capabilities() == [ToolCapability::Read]
                 || claims.read().await.is_sudo();
 
             // request permission if needed (|| is short-circuiting, so won't call if can_run is true)
+            // Короткое замыкание ||: запрос требуется только при false слева.
             let can_run = can_run
                 || match Self::request_permission_if_needed(
                     &call,
@@ -390,6 +477,7 @@ impl AgentCore {
                     Err(preview_error) => return preview_error, // Return preview error immediately
                 };
 
+            // Отказ не равен ошибке исполнения: инструмент не запускается.
             if !can_run {
                 return ToolResult::denied();
             }
@@ -414,11 +502,13 @@ impl AgentCore {
         cancel_token: &CancellationToken,
     ) -> Result<bool, ToolResult> {
         // Session is not interactive so we cannot ask for permission
+        // let-else извлекает ссылку либо возвращает отказ при отсутствии канала.
         let Some(tx) = public_event_tx.as_ref() else {
             return Ok(false);
         };
 
         // Try to get preview from tool
+        // Превью должно быть безопасным до получения разрешения.
         let preview = tool.execute_preview_json(call.parameters.clone()).await;
 
         // If preview returned an error, return that error immediately
@@ -429,6 +519,7 @@ impl AgentCore {
         }
 
         // Send permission request
+        // Корреляционный идентификатор связывает запрос и ответ.
         let req_id = Uuid::new_v4().to_string();
         let _ = tx.send(AgentEvent::PermissionRequired {
             request_id: req_id.clone(),
@@ -464,6 +555,7 @@ impl AgentCore {
         tools: Vec<Arc<dyn AnyTool>>,
         tc: LlmToolCall,
     ) -> Result<(Arc<dyn AnyTool>, ToolCall), ToolResult> {
+        // Result цепочки преобразует ошибки JSON в ToolResult.
         from_str(&tc.function.arguments)
             .map_err(|_e| ToolResult::error("failed to parse tool parameters".to_string()))
             .and_then(|mut params| {
@@ -474,6 +566,7 @@ impl AgentCore {
                         params = parsed;
                     }
                 }
+                // Собираем имена доступных объектов без запуска их методов execute.
                 let available: Vec<String> = tools.iter().map(|t| t.name()).collect();
                 let tool_name = match resolve_tool_name(&tc.function.name, &available) {
                     Some(resolved) => {
@@ -517,7 +610,9 @@ impl AgentCore {
 /// style tools) emit: a namespace prefix (`functions.find`), trailing harmony
 /// control tokens (`find<|channel|>commentary`), and the generic `search`/`grep`
 /// names for the `find` tool.
+// Чистая функция выбора имени; здесь не выполняются инструменты.
 fn resolve_tool_name(requested: &str, available: &[String]) -> Option<String> {
+    // Замыкание заимствует список available из окружающей области.
     let has = |name: &str| available.iter().any(|a| a == name);
 
     if has(requested) {
@@ -541,6 +636,7 @@ fn resolve_tool_name(requested: &str, available: &[String]) -> Option<String> {
 
 /// When a `search`/`grep` call is redirected to `find`, accept `query` as the
 /// search pattern if `pattern` is missing.
+// Изменение JSON через &mut; сохраняем явно заданный pattern.
 fn adapt_find_alias_params(params: &mut serde_json::Value) {
     if let Some(obj) = params.as_object_mut() {
         if !obj.contains_key("pattern") {
@@ -552,6 +648,7 @@ fn adapt_find_alias_params(params: &mut serde_json::Value) {
 }
 
 #[cfg(test)]
+// Регрессионные тесты поведения разрешений и разрешения имён.
 mod tests {
     use super::*;
     use crate::tools::{create_tool, FsOperationLog, TodoStorage};
@@ -579,6 +676,7 @@ mod tests {
         }
     }
 
+    // Без public_event_tx запрос разрешения пользователю невозможен.
     async fn exec_non_interactive(
         tool: Arc<dyn AnyTool>,
         call: ToolCall,
@@ -602,6 +700,7 @@ mod tests {
         claims
     }
 
+    // Тест имитирует ответ интерфейса через внутренний канал.
     async fn respond_to_permission_request(
         event_rx: &mut broadcast::Receiver<AgentEvent>,
         internal_tx: &broadcast::Sender<InternalAgentEvent>,
@@ -672,6 +771,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Фиксирует текущую семантику: подтверждение допускает исполнение.
     async fn plan_mode_runs_bash_after_user_approval() {
         let (event_tx, mut event_rx) = broadcast::channel(16);
         let (internal_tx, internal_rx) = broadcast::channel(16);
