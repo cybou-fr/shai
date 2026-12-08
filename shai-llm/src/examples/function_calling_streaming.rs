@@ -1,3 +1,106 @@
+//! # Урок 145. Потоковый Function Calling: фрагменты и сборка аргументов
+//!
+//! Этот пример исследует, как tool calls приходят по частям.
+//! Он печатает сетевые chunks и сохраняет фрагменты, но не
+//! восстанавливает законченные вызовы, не исполняет get_weather
+//! и не отправляет результаты модели. Поэтому это диагностический
+//! практикум, а не полноценный streaming agent loop.
+//!
+//! ## Диагностический curl
+//!
+//! print_curl_command заимствует параметры запроса, имя
+//! переменной ключа и base_url. serde_json::to_string_pretty
+//! сериализует весь запрос, а при ошибке подставляет "{}".
+//! Это может скрыть причину ошибки формирования диагностики.
+//! replace экранирует одинарные кавычки для типичного POSIX shell:
+//! закрывает кавычки, добавляет экранированную кавычку и
+//! возобновляет строковый литерал. Это не универсальный
+//! синтаксис Windows PowerShell или cmd.exe.
+//! println! печатает команду, но не запускает curl.
+//! Заголовок Authorization использует имя переменной, не само
+//! значение API-ключа. Однако полный JSON может содержать
+//! конфиденциальную историю. Вывод не следует публиковать без проверки.
+//! Показанный URL выбирается из констант по имени провайдера,
+//! поэтому может отличаться от OVH_BASE_URL. Кроме того,
+//! запрос сериализуется до преобразований LlmClient и провайдера:
+//! напечатанный curl не гарантирует точного wire-format.
+//!
+//! ## Подготовка запроса
+//!
+//! from_env_ovhcloud().or_else(LlmClient::from_env_ovhcloud)
+//! дважды пробует один и тот же конструктор при первом None,
+//! а не переключается на другой провайдер.
+//! expect вызывает panic, если оба результата None.
+//! Каталог моделей запрашивается через provider().models().
+//! find и or_else выбирают по подстрокам Llama/tiny;
+//! они не проверяют фактическую поддержку tool calling.
+//! Fallback models.data[0] может panic при пустом списке.
+//!
+//! Builder добавляет User, описание get_weather и JSON Schema:
+//! location — обязательная строка, unit — необязательная строка
+//! с enum. Функция здесь только описана, её реализации нет.
+//! stream(true) запрашивает поток, temperature=0.1 и
+//! max_completion_tokens=200 задают параметры генерации.
+//! tool_choice явно не устанавливается.
+//! print_curl_command выводит диагностическое представление,
+//! после чего client.chat_stream(request).await? открывает Stream.
+//!
+//! ## Сбор фрагментов
+//!
+//! tool_calls_chunks и content_chunks — изменяемые Vec,
+//! тип элементов выводится из последующих push/extend.
+//! chunk_count увеличивается для каждого успешно полученного chunk.
+//! while let Some(result) = stream.next().await читает поток.
+//! При Ok выводится Debug полного фрагмента и берётся первый choice.
+//! Assistant с Some(Text) печатает текст, клонирует его и
+//! вызывает stdout().flush().unwrap().
+//! Assistant и Untagged с Some(tool_calls) добавляют к общему
+//! вектору копию элементов через extend.
+//! extend добавляет последовательность элементов, а не сливает
+//! их поля по смыслу. Два фрагмента одного вызова остаются
+//! двумя записями. Другие delta печатаются только для первых пяти
+//! chunks. Из-за порядка match Assistant с текстом и tool_calls
+//! одновременно попадёт в первую ветку; вызовы из неё не сохранятся.
+//! Untagged с одним лишь текстом не попадает в текстовую ветку.
+//!
+//! После обработки проверяется finish_reason первой альтернативы.
+//! Любое Some завершает чтение, даже если позже пришли бы
+//! отдельные usage-данные. Ограничение chunk_count > 100
+//! срабатывает после обработки 101-го успешного chunk.
+//! Оно ограничивает число элементов, не время ожидания next()
+//! и не число байтов. При Err печатается ошибка и выполняется break,
+//! но в конце main возвращает Ok(()), даже при частичном ответе.
+//!
+//! ## Как собирают полноценный потоковый вызов
+//!
+//! Представьте логические фрагменты аргументов:
+//! первая часть {"location":, вторая "Tokyo"}, вместе —
+//! корректный JSON {"location":"Tokyo"}.
+//! По отдельности эти строки могут быть невалидным JSON.
+//! Нельзя десериализовать или исполнять каждый фрагмент сразу.
+//! Промышленный consumer должен вести накопитель по индексу
+//! choice и индексу tool call, сохранять id/name и дописывать
+//! части arguments в порядке получения. Несколько вызовов
+//! могут чередоваться, поэтому одного String на все calls
+//! недостаточно. После подтверждённого завершения следует
+//! проверить полноту, разобрать JSON, сопоставить схему и
+//! разрешения, только затем передать целый вызов исполнителю.
+//! Это описание необходимой архитектуры, не реализованный
+//! в данном примере алгоритм.
+//!
+//! ## Итог
+//!
+//! content_chunks.join("") объединяет текст без разделителя,
+//! поскольку фрагменты могут разделять одно слово.
+//! tool_calls_chunks выводятся по отдельности через enumerate;
+//! номер i+1 — номер записи в списке, не идентификатор вызова.
+//! Нет накопителя аргументов, проверки завершения каждого
+//! вызова, исполнения инструмента, Tool-ответов или второй
+//! генерации. Общее число chunk не является числом токенов.
+//! Фраза об ожидаемом сбое в комментарии — историческая
+//! диагностика, не гарантия несовместимости API.
+//! Пример и все исходные строки сохранены, запросы не выполнялись.
+
 // Function calling with streaming - expected to fail but let's see what happens!
 use futures::StreamExt;
 use openai_dive::v1::resources::chat::{
@@ -10,9 +113,11 @@ use openai_dive::v1::resources::chat::{
 use serde_json::json;
 use shai_llm::{client::LlmClient, provider::LlmError};
 
+// Печать диагностики, не запуск команды и не точная копия wire-format.
 fn print_curl_command(request: &ChatCompletionParameters, api_key_var: &str, base_url: &str) {
     let json_body = serde_json::to_string_pretty(request).unwrap_or_else(|_| "{}".to_string());
     // Escape single quotes by replacing ' with '\''
+    // Экранирование рассчитано на POSIX shell.
     let escaped_json = json_body.replace("'", "'\\''");
 
     println!("Equivalent curl command:");
@@ -28,12 +133,14 @@ fn print_curl_command(request: &ChatCompletionParameters, api_key_var: &str, bas
 #[tokio::main]
 async fn main() -> Result<(), LlmError> {
     // Initialize client from environment variable
+    // Обе попытки используют один и тот же конструктор.
     let client = LlmClient::from_env_ovhcloud()
         .or_else(LlmClient::from_env_ovhcloud)
         .expect("environment variable not set");
 
     // Get available models and select one that supports function calling
     let models = client.provider().models().await?;
+    // Поиск подстрок не является проверкой capabilities модели.
     let model = models
         .data
         .iter()
@@ -103,11 +210,13 @@ async fn main() -> Result<(), LlmError> {
     println!("Streaming response:");
     println!("==================");
 
+    // Храним отдельные фрагменты, не объединяем аргументы по index.
     let mut tool_calls_chunks = Vec::new();
     let mut content_chunks = Vec::new();
     let mut chunk_count = 0;
 
     // Process each chunk as it arrives
+    // Читаем последовательность Result из асинхронного потока.
     while let Some(chunk_result) = stream.next().await {
         match chunk_result {
             Ok(chunk) => {
@@ -123,6 +232,7 @@ async fn main() -> Result<(), LlmError> {
                         } => {
                             if !text.is_empty() {
                                 print!("{}", text);
+                                // Копируем текстовый delta для последующего объединения.
                                 content_chunks.push(text.clone());
                                 use std::io::{self, Write};
                                 io::stdout().flush().unwrap();
@@ -136,6 +246,7 @@ async fn main() -> Result<(), LlmError> {
                                 "\n🔧 Tool calls chunk received (Assistant): {:?}",
                                 tool_calls
                             );
+                            // extend добавляет элементы; поля одного вызова не сливаются.
                             tool_calls_chunks.extend(tool_calls.clone());
                         }
                         DeltaChatMessage::Untagged {
@@ -160,6 +271,7 @@ async fn main() -> Result<(), LlmError> {
 
                 // Check finish reason
                 if let Some(choice) = chunk.choices.first() {
+                    // Любая причина завершения прекращает дальнейшее чтение.
                     if let Some(finish_reason) = &choice.finish_reason {
                         println!("\nFinish reason: {:?}", finish_reason);
                         break;
@@ -167,6 +279,7 @@ async fn main() -> Result<(), LlmError> {
                 }
 
                 // Limit chunks to prevent infinite loops
+                // Условие срабатывает на 101-м chunk, не задаёт тайм-аут.
                 if chunk_count > 100 {
                     println!("\nStopping after 100 chunks to prevent infinite loop");
                     break;
@@ -186,12 +299,14 @@ async fn main() -> Result<(), LlmError> {
     println!("- Tool call chunks: {}", tool_calls_chunks.len());
 
     if !content_chunks.is_empty() {
+        // Фрагменты могут делить слово, поэтому не добавляем пробелы.
         let full_content = content_chunks.join("");
         println!("- Full content: {}", full_content);
     }
 
     if !tool_calls_chunks.is_empty() {
         println!("- Tool calls received:");
+        // Это порядковый номер фрагмента, не ID завершённого tool call.
         for (i, tool_call) in tool_calls_chunks.iter().enumerate() {
             println!("  {}. {:?}", i + 1, tool_call);
         }

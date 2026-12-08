@@ -228,6 +228,17 @@ limitations under the License.
 
 Практика: проследить один запрос через три стратегии; различать ToolCallMethod::Auto и tool_choice=Auto, составить JSON Schema двух учебных инструментов и объяснить oneOf, const и required. Проверить перенос параметров, обработку no_op и соответствие фактического запроса подготовленной истории. Разделить выбор инструмента моделью, валидацию параметров, авторизацию и исполнение. Все семь Rust-файлов shai-llm/src/tool/ прошли первый учебный проход. Исходная логика сохранена. Сборка и тесты не запускались.
 
+## Часть XVIII. Практикум shai-llm
+
+140. [Практикум: порядок изучения и Cargo examples](../../shai-llm/src/examples/mod.rs).
+141. [Первый запрос, async main и владение](../../shai-llm/src/examples/basic_query.rs).
+142. [История диалога и повторная передача контекста](../../shai-llm/src/examples/query_with_history.rs).
+143. [Потоковый ответ и вывод в терминал](../../shai-llm/src/examples/streaming_query.rs).
+144. [Function Calling: локальный mock и обратная связь](../../shai-llm/src/examples/function_calling.rs).
+145. [Потоковые tool calls: фрагменты, ограничения и сборка](../../shai-llm/src/examples/function_calling_streaming.rs).
+
+Практика: проследить перемещения String и Vec между двумя запросами, разобрать Stream<Item = Result<...>>, сравнить текстовые delta с частями JSON-аргументов. Объяснить, почему фрагменты tool calls нужно объединять по индексам и проверять до исполнения. Сопоставить учебный mock погоды с реальным исполнительным циклом и различать успешное завершение main и полный ответ модели. Все 34 Rust-файла и Cargo.toml библиотеки shai-llm прошли первый учебный проход. Исходный код и тестовые данные сохранены. Сборка, тесты и обращения к LLM не выполнялись.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -243,7 +254,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 137. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 143. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -446,12 +457,12 @@ limitations under the License.
 - [x] [`shai-llm/src/chat.rs`](../../shai-llm/src/chat.rs)
 - [x] [`shai-llm/src/client.rs`](../../shai-llm/src/client.rs)
 - [x] [`shai-llm/src/error.rs`](../../shai-llm/src/error.rs)
-- [ ] [`shai-llm/src/examples/basic_query.rs`](../../shai-llm/src/examples/basic_query.rs)
-- [ ] [`shai-llm/src/examples/function_calling.rs`](../../shai-llm/src/examples/function_calling.rs)
-- [ ] [`shai-llm/src/examples/function_calling_streaming.rs`](../../shai-llm/src/examples/function_calling_streaming.rs)
-- [ ] [`shai-llm/src/examples/mod.rs`](../../shai-llm/src/examples/mod.rs)
-- [ ] [`shai-llm/src/examples/query_with_history.rs`](../../shai-llm/src/examples/query_with_history.rs)
-- [ ] [`shai-llm/src/examples/streaming_query.rs`](../../shai-llm/src/examples/streaming_query.rs)
+- [x] [`shai-llm/src/examples/basic_query.rs`](../../shai-llm/src/examples/basic_query.rs)
+- [x] [`shai-llm/src/examples/function_calling.rs`](../../shai-llm/src/examples/function_calling.rs)
+- [x] [`shai-llm/src/examples/function_calling_streaming.rs`](../../shai-llm/src/examples/function_calling_streaming.rs)
+- [x] [`shai-llm/src/examples/mod.rs`](../../shai-llm/src/examples/mod.rs)
+- [x] [`shai-llm/src/examples/query_with_history.rs`](../../shai-llm/src/examples/query_with_history.rs)
+- [x] [`shai-llm/src/examples/streaming_query.rs`](../../shai-llm/src/examples/streaming_query.rs)
 - [x] [`shai-llm/src/lib.rs`](../../shai-llm/src/lib.rs)
 - [x] [`shai-llm/src/logging.rs`](../../shai-llm/src/logging.rs)
 - [x] [`shai-llm/src/provider.rs`](../../shai-llm/src/provider.rs)
