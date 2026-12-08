@@ -1,3 +1,48 @@
+//! # Урок 122. OVHcloud: адаптация параметров запроса
+//!
+//! OvhCloudProvider использует openai_dive и адрес по умолчанию,
+//! заданный константой OVH_API_BASE. Это значение в исходнике,
+//! не утверждение о текущем перечне доступных AI Endpoints.
+//! new принимает ключ и Option<String> адреса.
+//! unwrap_or_else лениво создаёт резервный String при None;
+//! Some с пустым адресом не заменяется автоматически.
+//! from_env требует успешного чтения OVH_API_KEY и допускает
+//! отсутствие OVH_BASE_URL. Это отличается от create_provider
+//! в client.rs, где отсутствующий ключ заменяется пустой строкой.
+//! Проверка подключения не выполняется конструктором.
+//!
+//! ## Нормализация параметров
+//!
+//! sanitize_request принимает запрос по значению и возвращает
+//! изменённый объект. max_completion_tokens — одно из полей
+//! лимита генерации, max_tokens — другое поле API-контракта.
+//! Если первое Some, его значение присваивается max_tokens,
+//! а исходное поле очищается через None. При наличии обоих
+//! значений max_completion_tokens имеет приоритет.
+//! Это адаптация формы запроса под предположения данного сервера,
+//! не проверка семантической эквивалентности всех моделей.
+//! Функция не проверяет доступный контекст или допустимый предел.
+//!
+//! default_model ищет первый id с "nemo" в lowercase имени,
+//! затем использует первый элемент каталога. Это локальная
+//! эвристика выбора, не оценка цены, качества или возможностей.
+//! models использует общий совместимый GET /models.
+//!
+//! chat и chat_stream вызывают sanitize_request до SDK.
+//! Потоковая ветка сначала включает stream, затем адаптирует
+//! лимит. StreamExt::map преобразует ошибки элементов,
+//! Box::pin и Box приводят поток к LlmStream.
+//! mut response в полном ответе не используется для изменений.
+//! Поддержка functions и structured output заявляется true
+//! для любого имени модели, без проверки метаданных каталога.
+//!
+//! Секрет и контекст передаются на выбранный endpoint.
+//! Свойство доверенности сервера и его поддержка форматов
+//! требуют отдельной проверки. Локальная адаптация поля не
+//! исправляет слишком длинный запрос; см. describe_context_overflow.
+//! Метаданные info перечисляют ключ и необязательный URL.
+//! В данном проходе реальные запросы не выполнялись.
+
 // llm/providers/ovhcloud.rs
 use crate::provider::{EnvVar, LlmError, LlmProvider, LlmStream, ProviderInfo};
 use async_trait::async_trait;
@@ -22,6 +67,7 @@ pub struct OvhCloudProvider {
 impl OvhCloudProvider {
     pub fn new(api_key: String, base_url: Option<String>) -> Self {
         let mut client = Client::new(api_key);
+        // None получает резервный URL; Some не валидируется.
         let url = base_url.unwrap_or_else(|| OVH_API_BASE.to_string());
         client.set_base_url(&url);
         Self { client }
@@ -38,6 +84,7 @@ impl OvhCloudProvider {
 
     fn sanitize_request(&self, mut request: ChatCompletionParameters) -> ChatCompletionParameters {
         // OVH uses max_tokens instead of max_completion_tokens
+        // Переносим лимит в другое поле, перезаписывая существующее max_tokens.
         if request.max_completion_tokens.is_some() {
             request.max_tokens = request.max_completion_tokens;
             request.max_completion_tokens = None;
@@ -59,6 +106,7 @@ impl LlmProvider for OvhCloudProvider {
         models
             .data
             .iter()
+            // Предпочтение по имени, а не по измеренной пригодности модели.
             .find(|m| m.id.to_lowercase().contains("nemo"))
             .or_else(|| models.data.first())
             .map(|m| m.id.clone())
@@ -69,6 +117,7 @@ impl LlmProvider for OvhCloudProvider {
         &self,
         request: ChatCompletionParameters,
     ) -> Result<ChatCompletionResponse, LlmError> {
+        // Нормализуем поля перед передачей SDK.
         let sanitized_request = self.sanitize_request(request);
         let mut response = self
             .client

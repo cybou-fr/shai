@@ -193,6 +193,19 @@ limitations under the License.
 
 Практика: проследить выбор провайдера от конфигурации до Box<dyn LlmProvider>, различать полный ответ и Stream<Item = Result<...>>, сравнить внешний retry и ошибки отдельных SSE-фрагментов. Рассчитать задержки backoff, разобрать Retry-After, нормализацию JSON и диагностику переполнения контекста. Отдельно изучить конфиденциальность логов и отличие синтетических сообщений от реальных разрешений пользователя. Настройки Cargo, исполняемая логика и исходные строки сохранены. Сборка и тесты не запускались.
 
+## Часть XV. OpenAI-совместимые провайдеры
+
+120. [OpenAIProvider: адаптер SDK](../../shai-llm/src/providers/openai.rs).
+121. [OpenAI-compatible: конфигурация endpoint](../../shai-llm/src/providers/openai_compatible.rs).
+122. [OVHcloud: адаптация лимита генерации](../../shai-llm/src/providers/ovhcloud.rs).
+123. [Ollama: локальная модель, авторизация и mock-тесты](../../shai-llm/src/providers/ollama.rs).
+124. [Mistral: JSON hooks и каталог возможностей](../../shai-llm/src/providers/mistral.rs).
+125. [OpenRouter: структура адаптера агрегатора](../../shai-llm/src/providers/openrouter/mod.rs).
+126. [DTO OpenRouter: цены, контекст и преобразование](../../shai-llm/src/providers/openrouter/api.rs).
+127. [OpenRouterProvider: нативный каталог и общий chat](../../shai-llm/src/providers/openrouter/openrouter.rs).
+
+Практика: сравнить конструкторы и переменные окружения, общий SDK и ChatClient с JSON hooks; проследить преобразование max_completion_tokens и tool_choice, отличить каталог моделей от фактических возможностей. Проверить, какие метаданные теряются при переходе от нативного DTO к Model. Отдельно изучить ошибки потока, доверенность endpoint и различие между mock-тестом и реальным запуском модели. Все исходные адреса, настройки и исполняемая логика сохранены. Сборка, тесты и обращения к провайдерам не выполнялись.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -208,7 +221,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 117. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 125. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -424,16 +437,16 @@ limitations under the License.
 - [ ] [`shai-llm/src/providers/anthropic/api.rs`](../../shai-llm/src/providers/anthropic/api.rs)
 - [ ] [`shai-llm/src/providers/anthropic/mod.rs`](../../shai-llm/src/providers/anthropic/mod.rs)
 - [ ] [`shai-llm/src/providers/anthropic/tests.rs`](../../shai-llm/src/providers/anthropic/tests.rs)
-- [ ] [`shai-llm/src/providers/mistral.rs`](../../shai-llm/src/providers/mistral.rs)
+- [x] [`shai-llm/src/providers/mistral.rs`](../../shai-llm/src/providers/mistral.rs)
 - [x] [`shai-llm/src/providers/mod.rs`](../../shai-llm/src/providers/mod.rs)
 - [x] [`shai-llm/src/providers/models.rs`](../../shai-llm/src/providers/models.rs)
-- [ ] [`shai-llm/src/providers/ollama.rs`](../../shai-llm/src/providers/ollama.rs)
-- [ ] [`shai-llm/src/providers/openai.rs`](../../shai-llm/src/providers/openai.rs)
-- [ ] [`shai-llm/src/providers/openai_compatible.rs`](../../shai-llm/src/providers/openai_compatible.rs)
-- [ ] [`shai-llm/src/providers/openrouter/api.rs`](../../shai-llm/src/providers/openrouter/api.rs)
-- [ ] [`shai-llm/src/providers/openrouter/mod.rs`](../../shai-llm/src/providers/openrouter/mod.rs)
-- [ ] [`shai-llm/src/providers/openrouter/openrouter.rs`](../../shai-llm/src/providers/openrouter/openrouter.rs)
-- [ ] [`shai-llm/src/providers/ovhcloud.rs`](../../shai-llm/src/providers/ovhcloud.rs)
+- [x] [`shai-llm/src/providers/ollama.rs`](../../shai-llm/src/providers/ollama.rs)
+- [x] [`shai-llm/src/providers/openai.rs`](../../shai-llm/src/providers/openai.rs)
+- [x] [`shai-llm/src/providers/openai_compatible.rs`](../../shai-llm/src/providers/openai_compatible.rs)
+- [x] [`shai-llm/src/providers/openrouter/api.rs`](../../shai-llm/src/providers/openrouter/api.rs)
+- [x] [`shai-llm/src/providers/openrouter/mod.rs`](../../shai-llm/src/providers/openrouter/mod.rs)
+- [x] [`shai-llm/src/providers/openrouter/openrouter.rs`](../../shai-llm/src/providers/openrouter/openrouter.rs)
+- [x] [`shai-llm/src/providers/ovhcloud.rs`](../../shai-llm/src/providers/ovhcloud.rs)
 - [ ] [`shai-llm/src/providers/tests.rs`](../../shai-llm/src/providers/tests.rs)
 - [ ] [`shai-llm/src/tool/call.rs`](../../shai-llm/src/tool/call.rs)
 - [ ] [`shai-llm/src/tool/call_fc_auto.rs`](../../shai-llm/src/tool/call_fc_auto.rs)
