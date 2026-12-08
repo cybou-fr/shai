@@ -164,6 +164,22 @@ limitations under the License.
 
 Практика: сравнить исходный лог с результатом каждого прохода; рассчитать бюджет начала, конца и сохранённых ошибок; проверить различие байтов UTF-8, символов и токенов. Проследить старые Tool-сообщения через progressive и priority-based compaction, сохраняя tool_call_id. Отдельно проанализировать сценарий, когда последние 100 сообщений уже превышают лимит. Сжатие с потерями не гарантирует сохранение смысла или достижение контекстного окна. Исполняемый код сохранён; тесты не запускались.
 
+## Часть XIII. Специализированные LLM runners
+
+101. [CliFixer: специализированное предложение исправления](../../shai-core/src/runners/clifixer/mod.rs).
+102. [Structured output, JSON Schema и десериализация](../../shai-core/src/runners/clifixer/fix.rs).
+103. [Промпт исправления команды и окружение](../../shai-core/src/runners/clifixer/prompt.rs).
+104. [Gerund: короткий статус интерфейса](../../shai-core/src/runners/gerund/mod.rs).
+105. [Минимальный запрос к LLM и роли сообщений](../../shai-core/src/runners/gerund/gerund.rs).
+106. [Prompt engineering для микрокопии](../../shai-core/src/runners/gerund/prompt.rs).
+107. [Тестирование генеративного формата](../../shai-core/src/runners/gerund/tests.rs).
+108. [Searcher: исследователь кода](../../shai-core/src/runners/searcher/mod.rs).
+109. [SearcherBrain: агентный цикл и ограничения инструментов](../../shai-core/src/runners/searcher/searcher.rs).
+110. [Промпт исследователя, ссылки и Git](../../shai-core/src/runners/searcher/prompt.rs).
+111. [Интеграционные тесты анализа кода](../../shai-core/src/runners/searcher/tests.rs).
+
+Практика: сравнить CliFixer с CoderBrain и SearcherBrain; отделить структурированный ответ от проверки безопасности команды. Изучить Gerund как генерацию UX-текста, а не реальный статус исполнения. Сопоставить ограничения Searcher с фактическим toolbox и сравнить производственную фабрику с тестовой. Все 23 Rust-файла каталога shai-core/src/runners/ прошли первый учебный проход. Исходные промпты, тестовые fixture и исполняемая логика сохранены. Тесты и запросы к LLM не выполнялись.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -179,7 +195,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 99. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 110. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -266,9 +282,9 @@ limitations under the License.
 - [ ] [`shai-core/src/config/tui.rs`](../../shai-core/src/config/tui.rs)
 - [x] [`shai-core/src/lib.rs`](../../shai-core/src/lib.rs)
 - [ ] [`shai-core/src/logging.rs`](../../shai-core/src/logging.rs)
-- [ ] [`shai-core/src/runners/clifixer/fix.rs`](../../shai-core/src/runners/clifixer/fix.rs)
-- [ ] [`shai-core/src/runners/clifixer/mod.rs`](../../shai-core/src/runners/clifixer/mod.rs)
-- [ ] [`shai-core/src/runners/clifixer/prompt.rs`](../../shai-core/src/runners/clifixer/prompt.rs)
+- [x] [`shai-core/src/runners/clifixer/fix.rs`](../../shai-core/src/runners/clifixer/fix.rs)
+- [x] [`shai-core/src/runners/clifixer/mod.rs`](../../shai-core/src/runners/clifixer/mod.rs)
+- [x] [`shai-core/src/runners/clifixer/prompt.rs`](../../shai-core/src/runners/clifixer/prompt.rs)
 - [x] [`shai-core/src/runners/coder/coder.rs`](../../shai-core/src/runners/coder/coder.rs)
 - [x] [`shai-core/src/runners/coder/env.rs`](../../shai-core/src/runners/coder/env.rs)
 - [x] [`shai-core/src/runners/coder/mod.rs`](../../shai-core/src/runners/coder/mod.rs)
@@ -280,15 +296,15 @@ limitations under the License.
 - [x] [`shai-core/src/runners/compacter/generic.rs`](../../shai-core/src/runners/compacter/generic.rs)
 - [x] [`shai-core/src/runners/compacter/mod.rs`](../../shai-core/src/runners/compacter/mod.rs)
 - [x] [`shai-core/src/runners/compacter/trace.rs`](../../shai-core/src/runners/compacter/trace.rs)
-- [ ] [`shai-core/src/runners/gerund/gerund.rs`](../../shai-core/src/runners/gerund/gerund.rs)
-- [ ] [`shai-core/src/runners/gerund/mod.rs`](../../shai-core/src/runners/gerund/mod.rs)
-- [ ] [`shai-core/src/runners/gerund/prompt.rs`](../../shai-core/src/runners/gerund/prompt.rs)
-- [ ] [`shai-core/src/runners/gerund/tests.rs`](../../shai-core/src/runners/gerund/tests.rs)
+- [x] [`shai-core/src/runners/gerund/gerund.rs`](../../shai-core/src/runners/gerund/gerund.rs)
+- [x] [`shai-core/src/runners/gerund/mod.rs`](../../shai-core/src/runners/gerund/mod.rs)
+- [x] [`shai-core/src/runners/gerund/prompt.rs`](../../shai-core/src/runners/gerund/prompt.rs)
+- [x] [`shai-core/src/runners/gerund/tests.rs`](../../shai-core/src/runners/gerund/tests.rs)
 - [x] [`shai-core/src/runners/mod.rs`](../../shai-core/src/runners/mod.rs)
-- [ ] [`shai-core/src/runners/searcher/mod.rs`](../../shai-core/src/runners/searcher/mod.rs)
-- [ ] [`shai-core/src/runners/searcher/prompt.rs`](../../shai-core/src/runners/searcher/prompt.rs)
-- [ ] [`shai-core/src/runners/searcher/searcher.rs`](../../shai-core/src/runners/searcher/searcher.rs)
-- [ ] [`shai-core/src/runners/searcher/tests.rs`](../../shai-core/src/runners/searcher/tests.rs)
+- [x] [`shai-core/src/runners/searcher/mod.rs`](../../shai-core/src/runners/searcher/mod.rs)
+- [x] [`shai-core/src/runners/searcher/prompt.rs`](../../shai-core/src/runners/searcher/prompt.rs)
+- [x] [`shai-core/src/runners/searcher/searcher.rs`](../../shai-core/src/runners/searcher/searcher.rs)
+- [x] [`shai-core/src/runners/searcher/tests.rs`](../../shai-core/src/runners/searcher/tests.rs)
 - [ ] [`shai-core/src/session/mod.rs`](../../shai-core/src/session/mod.rs)
 - [ ] [`shai-core/src/session/persist.rs`](../../shai-core/src/session/persist.rs)
 - [x] [`shai-core/src/tools/bash/bash.rs`](../../shai-core/src/tools/bash/bash.rs)

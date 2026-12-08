@@ -1,3 +1,47 @@
+//! # Урок 107. Проверка генеративного ответа и тестовых свойств
+//!
+//! Тесты Gerund совмещают простую проверку текста промпта
+//! и обращения к доступному LLM-провайдеру. get_test_llm_client
+//! выбирает клиента, get_test_model_for_provider — идентификатор
+//! модели. Это helpers из runners/mod.rs; их успешная работа
+//! не гарантирует, что реальный API доступен.
+//! #[tokio::test] предоставляет runtime для ожидания Future.
+//!
+//! В тестах простого и технического сообщения проверяется
+//! Result::is_ok, затем unwrap извлекает ChatMessage.
+//! match требует вариант Assistant. content.is_some()
+//! проверяет наличие некоторого содержимого, а вложенный if let
+//! проверяет формат только если содержимое — Text.
+//! Непустое нетекстовое Some может миновать строковые assertions.
+//!
+//! Проверки !text.is_empty(), !text.contains(' ') и
+//! text.chars().next().unwrap().is_uppercase() проверяют
+//! часть ожидаемых свойств, не весь контракт промпта.
+//! contains(' ') не замечает табуляцию и перевод строки.
+//! is_uppercase работает с Unicode-символами, а не только ASCII.
+//! Окончание -ing, отсутствие пунктуации и регистр остальных
+//! букв в этих тестах не проверяются.
+//! unwrap первого char следует после проверки непустоты.
+//!
+//! Тест различных активностей использует цикл по Vec<&str>.
+//! Для каждой задачи снова выбирается клиент/модель и отправляется
+//! запрос. Это несколько независимых обращений к провайдеру,
+//! а не пакетный запрос. Возможны стоимость и нестабильность.
+//! Тест пустого ввода проверяет ответ, но не его однословность;
+//! длинный ввод проверяет непустой текст и отсутствие пробела.
+//! Отдельный тест промпта проверяет наличие ключевых слов
+//! uplifting и joy без обращения к LLM. Тесты выбора клиента
+//! и модели проверяют известное имя провайдера и непустой
+//! идентификатор, не успешность генерации у каждого провайдера.
+//!
+//! println! в отдельных сценариях выводит сообщение, результат
+//! и Debug-представление клиента. Не следует считать Debug
+//! автоматически безопасным для секретов без проверки его реализации.
+//! Для строгих тестов полезны mock-ответы с пустым choices,
+//! неверной ролью, пробельными строками и нарушениями формата.
+//! Реальные LLM-тесты стоит отделять от локальных unit-тестов.
+//! В этом учебном проходе они не запускались.
+
 use super::gerund::gerund;
 use super::prompt::gerund_prompt;
 use openai_dive::v1::resources::chat::{ChatMessage, ChatMessageContent};
@@ -5,6 +49,7 @@ use openai_dive::v1::resources::chat::{ChatMessage, ChatMessageContent};
 use crate::runners::test_helpers::{get_test_llm_client, get_test_model_for_provider};
 
 #[tokio::test]
+// Интеграционный запрос к выбранному провайдеру.
 async fn test_gerund_with_simple_message() {
     let llm_client = get_test_llm_client();
     let model = get_test_model_for_provider(&llm_client).await;
@@ -21,10 +66,12 @@ async fn test_gerund_with_simple_message() {
     match response {
         ChatMessage::Assistant { content, .. } => {
             assert!(content.is_some(), "Assistant should provide content");
+            // Проверки формата выполняются только для Text.
             if let Some(ChatMessageContent::Text(text)) = content {
                 println!("🔤 Gerund for '{}': '{}'", message, text);
                 assert!(!text.is_empty(), "Gerund response should not be empty");
                 // Gerund should be a single word with first letter capitalized
+                // Проверяем обычный пробел, не все Unicode whitespace.
                 assert!(!text.contains(' '), "Gerund should be a single word");
                 assert!(
                     text.chars().next().unwrap().is_uppercase(),
@@ -71,6 +118,7 @@ async fn test_gerund_with_coding_message() {
 }
 
 #[tokio::test]
+// Набор входов вызывает модель отдельно для каждой активности.
 async fn test_gerund_with_different_activities() {
     let test_messages = vec![
         "Writing unit tests",
@@ -120,6 +168,7 @@ async fn test_gerund_with_different_activities() {
 }
 
 #[tokio::test]
+// Проверка локального текста промпта без обращения к модели.
 async fn test_gerund_prompt_generation() {
     // Test that the prompt generation works
     let prompt = gerund_prompt();
@@ -136,6 +185,7 @@ async fn test_gerund_prompt_generation() {
 }
 
 #[tokio::test]
+// Проверяем обработку нулевой длины входа.
 async fn test_gerund_with_empty_message() {
     let llm_client = get_test_llm_client();
     let model = get_test_model_for_provider(&llm_client).await;
@@ -198,6 +248,7 @@ async fn test_gerund_with_long_message() {
 }
 
 #[test]
+// Проверяем имя выбранного провайдера, не работоспособность API.
 fn test_llm_client_selection() {
     // Test that our client selection method works
     let client = get_test_llm_client();

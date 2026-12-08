@@ -1,3 +1,74 @@
+//! # Урок 111. Интеграционные тесты анализа исходного кода
+//!
+//! Тесты создают синтетические деревья файлов, запускают
+//! SearcherBrain через AgentCore и проверяют итоговый текст.
+//! Это сценарии с реальной LLM, а не unit-тесты лексера или AST.
+//! Они требуют настроенного провайдера и могут выполнять
+//! инструменты, доступные агенту, включая Fetch.
+//!
+//! ## Подготовка агента и изоляция
+//!
+//! create_searcher_agent_with_goal получает клиента и модель,
+//! строит AgentBuilder и передаёт цель и Vec<Box<dyn AnyTool>>.
+//! В отличие от стандартной фабрики searcher, тестовая функция
+//! создаёт отдельный Arc<TodoStorage> для TodoRead и TodoWrite.
+//! Поэтому эти два инструмента не разделяют список задач,
+//! что снижает соответствие теста производственному сценарию.
+//!
+//! DIR_TEST_MUTEX согласует доступ к глобальному рабочему каталогу
+//! между тестами, использующими этот Mutex.
+//! TempDir создаёт временную директорию с автоматической очисткой
+//! при Drop. set_current_dir меняет состояние всего процесса.
+//! Исходный CWD не восстанавливается явно перед удалением TempDir,
+//! поэтому другие тесты могут наблюдать удалённый каталог.
+//! TempDir и CWD не являются технической песочницей.
+//!
+//! ## Тестовые данные
+//!
+//! Первый сценарий создаёт src/user.rs и src/main.rs с моделью User.
+//! Rust-код находится внутри сырых строк и записывается в файлы
+//! через std::fs::write. Он служит fixture для поиска, не частью
+//! компилируемого модуля теста. Проверяется, что итоговый ответ
+//! упоминает User, файл, некоторые поля и методы.
+//! Наличие слова "id" или "method" ещё не подтверждает
+//! полноту и точность анализа или правильные номера строк.
+//!
+//! Второй сценарий создаёт примеры AuthService и AuthController
+//! с типами ошибок и DTO запроса/ответа. Эти фрагменты моделируют
+//! сервис и контроллер, но содержат намеренно упрощённые mock-детали
+//! аутентификации. Они не являются безопасной реализацией
+//! промышленной аутентификации. Сам тест не запускает этот код
+//! и не проверяет реальную криптографию или управление токенами.
+//! Поиск подстрок auth/password/login/service/hash проверяет
+//! лишь наличие ключевых тем в итоговом объяснении.
+//!
+//! Третий сценарий моделирует API, Models и Database.
+//! Сырые строки содержат фиктивные данные и методы, а не
+//! настоящий SQL-драйвер или HTTP-сервер. Проверяется текстовый
+//! результат KNOWLEDGE.md: Markdown-заголовки, упоминания API,
+//! модели, базы данных и архитектуры. Проверка не требует
+//! фактического создания файла KNOWLEDGE.md и не компилирует
+//! мини-проект. Это анализ документации, а не проверка работы API.
+//!
+//! ## Проверка результатов
+//!
+//! agent.run().await возвращает Result. is_ok и поле success
+//! фиксируют заявленное завершение, а trace.last() получает
+//! последнее сообщение или panic через expect.
+//! if let требует Assistant с Some(content), вложенный match
+//! требует текст. contains, to_lowercase и логическое ||
+//! задают мягкие критерии наличия признаков. Они позволяют
+//! разные формулировки модели, но не проверяют факты строго.
+//! Также тесты не утверждают неизменность всех исходных файлов
+//! и не контролируют сетевые побочные эффекты.
+//!
+//! Для более строгого покрытия полезно разделить mock-ответы LLM,
+//! проверки фактических вызовов инструментов, проверку ссылок
+//! и интеграционные сценарии с реальным провайдером.
+//! Проверять технические запреты следует независимо от качества
+//! генерируемого текста. В текущем проходе исходные fixture
+//! и все тесты сохранены, но тесты и обращения к LLM не запускались.
+
 use super::searcher::SearcherBrain;
 use crate::agent::Agent;
 use openai_dive::v1::resources::chat::{ChatMessage, ChatMessageContent};
@@ -7,6 +78,7 @@ use tempfile::TempDir;
 use crate::runners::test_helpers::{get_llm, init_test_logging, DIR_TEST_MUTEX};
 
 // Helper function to create a searcher agent with goal
+// Тестовая фабрика вручную собирает Brain и toolbox.
 async fn create_searcher_agent_with_goal(goal: &str) -> impl Agent {
     let (llm_client, model) = get_llm().await.expect("No LLM provider available");
     println!("using model: {:?}", model);
@@ -20,6 +92,7 @@ async fn create_searcher_agent_with_goal(goal: &str) -> impl Agent {
             Box::new(crate::tools::ReadTool::new(Arc::new(
                 crate::tools::FsOperationLog::new(),
             ))),
+            // Этот TodoStorage отличается от отдельно созданного для TodoWrite.
             Box::new(crate::tools::TodoReadTool::new(Arc::new(
                 crate::tools::TodoStorage::new(),
             ))),
@@ -33,6 +106,7 @@ async fn create_searcher_agent_with_goal(goal: &str) -> impl Agent {
 #[tokio::test]
 async fn test_searcher_find_struct_definition() {
     init_test_logging();
+    // Согласуем изменение общего CWD с другими тестами, использующими Mutex.
     let _guard = DIR_TEST_MUTEX.lock().await;
 
     // Create a temporary directory for this test
@@ -45,6 +119,7 @@ async fn test_searcher_find_struct_definition() {
     // Create a sample Rust project structure
     std::fs::create_dir_all(temp_path.join("src")).expect("Failed to create src directory");
 
+    // Синтетический исходник для поиска; его содержимое не исполняется тестом.
     let user_struct_code = r#"use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +173,7 @@ fn main() {
     ).await;
 
     // Run the agent
+    // Реальное выполнение агента с выбранной моделью.
     let result = agent.run().await;
 
     // Verify the agent completed successfully
@@ -114,6 +190,7 @@ fn main() {
     );
 
     // Check that the agent found the User struct in its response
+    // Проверяем последнее сообщение, а не полный набор вызовов.
     let final_message = agent_result
         .trace
         .last()
@@ -171,6 +248,7 @@ async fn test_searcher_analyze_auth_feature() {
     // Create a sample authentication feature
     std::fs::create_dir_all(temp_path.join("src/auth")).expect("Failed to create auth directory");
 
+    // Учебный mock-фрагмент, не готовая безопасная аутентификация.
     let auth_service_code = r#"use crate::models::User;
 use bcrypt::{hash, verify};
 
@@ -350,6 +428,7 @@ impl AuthController {
 }
 
 #[tokio::test]
+// Проверяем текст документации в ответе, не запись файла KNOWLEDGE.md.
 async fn test_searcher_generate_knowledge_documentation() {
     init_test_logging();
     let _guard = DIR_TEST_MUTEX.lock().await;
@@ -368,6 +447,7 @@ async fn test_searcher_generate_knowledge_documentation() {
     std::fs::create_dir_all(temp_path.join("src/database"))
         .expect("Failed to create database directory");
 
+    // Текстовая fixture слоя API без реального HTTP-сервера.
     let api_routes_code = r#"use crate::models::User;
 use crate::database::Database;
 
