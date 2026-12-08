@@ -1,3 +1,33 @@
+//! # Урок 81. Тестирование постоянной памяти и RAII
+//!
+//! Тесты используют MemoryDirs: два TempDir и MutexGuard<'static, ()>.
+//! Переменные окружения общие для процесса, поэтому статический
+//! ENV_LOCK сериализует сценарии, использующие этот же guard.
+//! Guard удерживается в поле _guard до уничтожения объекта.
+//! Это пример RAII: владение ресурсом связывает его освобождение
+//! со временем жизни значения. Drop удаляет overrides, а TempDir
+//! затем очищает временные каталоги. Старые значения переменных
+//! не сохраняются и не восстанавливаются; сторонние тесты без
+//! данного Mutex не синхронизируются им автоматически.
+//!
+//! seed_index создаёт образцы с фиксированным timestamp.
+//! Тесты parse_fact_text и normalize проверяют узкий формат
+//! и нормализацию. Проверки добавления подтверждают timestamp,
+//! отказ пустого/многострочного факта, дедупликацию, предел строк
+//! и разделение Project/Global. matches! проверяет варианты
+//! WriteOutcome без необходимости извлекать все поля.
+//!
+//! Удаление тестируется по точному совпадению, уникальному фрагменту,
+//! неоднозначности, отсутствующему файлу и сохранению других строк.
+//! Это проверка логики отбора, а не безопасности стирания данных.
+//! load_index проверяется на превышении числа строк;
+//! render_memory_block — на пустоте, объединении областей,
+//! порядке и сообщении об обрезке. Round trip вызывает публичные
+//! инструменты, а десериализация scope проверяет default и lowercase.
+//! Тесты не охватывают все ошибки доступа, конкурирующий append/rename,
+//! будущий размер добавляемой строки, восстановление после сбоя
+//! или защиту системного промпта. В данном проходе они не запускались.
+
 #[cfg(test)]
 mod tests {
     use crate::tools::memory::{
@@ -13,8 +43,10 @@ mod tests {
     use tempfile::TempDir;
 
     /// Env vars are process-global; serialize tests that override memory paths.
+    // Сериализация сценариев, которые используют данный общий guard.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+    // RAII-объект удерживает каталоги и блокировку до Drop.
     struct MemoryDirs {
         project: TempDir,
         global: TempDir,
@@ -44,6 +76,7 @@ mod tests {
         }
     }
 
+    // Убираем overrides при уничтожении; предыдущие значения не сохраняются.
     impl Drop for MemoryDirs {
         fn drop(&mut self) {
             std::env::remove_var("SHAI_MEMORY_PROJECT_DIR");
@@ -51,6 +84,7 @@ mod tests {
         }
     }
 
+    // Подготавливаем воспроизводимый индекс с фиксированными датами.
     fn seed_index(path: &std::path::Path, facts: &[&str]) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
@@ -106,6 +140,7 @@ mod tests {
     }
 
     #[test]
+    // Повторный нормализованный факт не должен добавляться заново.
     fn test_write_fact_deduplicates() {
         let _dirs = MemoryDirs::new();
         let first = memory::write_fact("use pnpm", MemoryScope::Project).unwrap();
@@ -169,6 +204,7 @@ mod tests {
     }
 
     #[test]
+    // Неоднозначный фрагмент должен оставить индекс без изменений.
     fn test_remove_fact_ambiguous_lists_candidates() {
         let dirs = MemoryDirs::new();
         seed_index(
@@ -218,6 +254,7 @@ mod tests {
     }
 
     #[test]
+    // Проверяем лимит включаемого контекста по строкам.
     fn test_load_index_caps_lines() {
         let dirs = MemoryDirs::new();
         let facts: Vec<String> = (0..MAX_INDEX_LINES + 50)
@@ -242,6 +279,7 @@ mod tests {
     }
 
     #[test]
+    // Сопоставляем порядок двух областей и служебные границы.
     fn test_render_memory_block_merges_scopes_with_guidance() {
         let dirs = MemoryDirs::new();
         seed_index(&dirs.global_index(), &["prefer concise answers"]);

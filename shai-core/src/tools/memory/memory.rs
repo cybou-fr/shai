@@ -1,3 +1,109 @@
+//! # Урок 80. Файловая память: пути, нормализация, индекс и промпт
+//!
+//! SHAI сохраняет краткие факты в Markdown-индексах MEMORY.md.
+//! Это постоянный текстовый контекст между запусками, а не
+//! изменение весов модели. Прочитанный факт может быть устаревшим,
+//! ошибочным или недоверенным; его присутствие в индексе не делает
+//! его истинным и не должно повышать его полномочия.
+//!
+//! ## Выбор пути
+//!
+//! PathBuf — владеющее представление пути ОС. std::env::var
+//! возвращает Result<String, VarError>. project_memory_dir сначала
+//! проверяет переменную окружения, затем ищет git root, иначе
+//! использует текущий каталог. unwrap_or_else лениво вычисляет
+//! резервное значение при отсутствии корня; unwrap_or_default
+//! использует default при ошибке current_dir.
+//! global_memory_dir проверяет override, затем XDG_CONFIG_HOME
+//! или HOME/.config, иначе относительный путь .shai/memory.
+//! .ok() превращает Result в Option, filter отбрасывает пустую
+//! строку XDG, map преобразует её в PathBuf, or_else лениво
+//! выбирает запасной вариант. join добавляет компоненты пути.
+//! Никакой сетевой синхронизации и шифрования здесь нет.
+//! Переопределения путей являются частью доверенной конфигурации.
+//!
+//! ## Загрузка индекса и контекст
+//!
+//! MAX_INDEX_LINES=200 и MAX_INDEX_BYTES=25*1024 ограничивают
+//! содержимое каждого индекса для промпта. 25 KiB — 25600 байтов,
+//! не 25000 и не количество токенов LLM.
+//! load_index читает целый файл через fs::read_to_string, затем
+//! копирует строки до границы. let Ok(raw) ... else возвращает
+//! пустой индекс при любой ошибке чтения, не только отсутствии файла.
+//! Такой лимит ограничивает включаемый текст, но не память при
+//! первоначальном чтении. content.lines().count() повторно
+//! просматривает накопленный текст; счётчик можно вести отдельно.
+//! Линия, не помещающаяся в предел, целиком пропускается вместе
+//! с последующим хвостом. truncated показывает достижение предела.
+//!
+//! render_memory_block загружает global и project, создаёт заголовки
+//! и границы блоков, а также предупреждения об обрезке. Если оба
+//! индекса пусты после trim, возвращается пустой String.
+//! Порядок global затем project — порядок текста, не формальное
+//! разрешение конфликтов. Содержимое подставляется без семантической
+//! проверки. Память, поступающая в системный промпт, требует
+//! особого внимания к происхождению, согласованию с пользователем
+//! и защите от сохранения недоверенных инструкций.
+//!
+//! ## Формат и сравнение
+//!
+//! parse_fact_text распознаёт префикс "- [" и разделитель "] ".
+//! strip_prefix и find работают с заимствованным текстом;
+//! ? над Option возвращает None при отсутствии части формата.
+//! Проверка timestamp минимальна: длина и наличие символов,
+//! а не строгий разбор даты. Возвращаемый &str заимствует
+//! часть исходной строки без выделения новой памяти.
+//! normalize разбивает пробелы через split_whitespace, объединяет
+//! через join и приводит к нижнему регистру. Это буквальная
+//! нормализация, не поиск по смыслу, не эмбеддинги.
+//!
+//! ## Добавление факта
+//!
+//! write_fact удаляет окружающие пробелы и проверяет непустоту,
+//! отсутствие LF. Содержимое читается через unwrap_or_default:
+//! ошибка чтения становится пустой строкой. filter_map извлекает
+//! только распознанные факты, any ищет нормализованный дубликат.
+//! WriteOutcome — enum Added(PathBuf) или AlreadyStored(PathBuf),
+//! поэтому повторная запись представляется успешным no-op.
+//! Проверка размера сравнивает текущий индекс с пределом,
+//! но не прибавляет длину будущей записи перед append.
+//! Следовательно, добавление может превысить лимит загрузки.
+//! create_dir_all создаёт каталог, Local::now форматирует дату
+//! в локальном часовом поясе. OpenOptions задаёт create и append,
+//! write_all записывает байты. Файл без завершающего LF отдельно
+//! не нормализуется перед добавлением. Чтение, дедупликация
+//! и append не защищены общей блокировкой от конкуренции.
+//!
+//! ## Удаление и замена
+//!
+//! remove_fact сначала ищет все точные нормализованные совпадения.
+//! Если их нет, ищется уникальное вхождение подстроки.
+//! Ноль даёт ошибку, один выбирает запись, несколько требуют
+//! уточнения и показывают до пяти кандидатов.
+//! Vec<usize> хранит индексы строк. Итераторы формируют список
+//! удалённых фактов и оставшихся строк. Остальной текст сохраняется
+//! в логическом порядке, но join нормализует разделители в LF.
+//! Наличие финального LF учитывается отдельно.
+//!
+//! atomic_write записывает временный файл рядом с исходным, затем
+//! вызывает rename. Это уменьшает риск видимости частично записанного
+//! содержимого при успешной атомарной замене на поддерживаемой ФС,
+//! но не гарантирует долговечность без fsync или переносимость
+//! всех свойств между платформами. Фиксированное имя .md.tmp
+//! и отсутствие блокировки делают конкурентные записи отдельным
+//! вопросом. Права доступа, ссылки и защита секретов не проверяются.
+//! Удаление из текущего индекса не гарантирует удаление из Git,
+//! резервных копий, истории диалога или ранее отправленного контекста.
+//!
+//! ## Адаптеры инструментов
+//!
+//! MemoryWriteTool и MemoryRemoveTool — unit-like struct, capability
+//! Write. execute преобразует исход операции в ToolResult.
+//! Операции std::fs синхронны, хотя интерфейс async.
+//! Preview не реализован непосредственно. Различайте разрешение
+//! на изменение памяти и достоверность сохраняемого факта.
+//! Все наблюдения описывают текущий код; исправления не выполняются.
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -16,6 +122,7 @@ pub const MAX_INDEX_BYTES: usize = 25 * 1024;
 ///
 /// Priority: `SHAI_MEMORY_PROJECT_DIR` env override (tests / power users),
 /// then `.shai/memory/` at the git root, falling back to the current directory.
+// Вычисление пути с приоритетом настройки окружения.
 pub fn project_memory_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("SHAI_MEMORY_PROJECT_DIR") {
         if !dir.is_empty() {
@@ -37,6 +144,7 @@ pub fn global_memory_dir() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
+    // Цепочка преобразований Result -> Option -> PathBuf.
     let config_dir = std::env::var("XDG_CONFIG_HOME")
         .ok()
         .filter(|s| !s.is_empty())
@@ -53,6 +161,7 @@ pub fn global_memory_dir() -> PathBuf {
 }
 
 /// Path of the `MEMORY.md` index file for a scope.
+// Выбираем индекс в соответствии с областью.
 pub fn index_path(scope: MemoryScope) -> PathBuf {
     let dir = match scope {
         MemoryScope::Project => project_memory_dir(),
@@ -73,6 +182,7 @@ pub struct LoadedIndex {
 /// Load an index file, capped at [`MAX_INDEX_LINES`] / [`MAX_INDEX_BYTES`].
 pub fn load_index(scope: MemoryScope) -> LoadedIndex {
     let path = index_path(scope);
+    // Любая ошибка чтения превращается в пустой LoadedIndex.
     let Ok(raw) = fs::read_to_string(&path) else {
         return LoadedIndex {
             content: String::new(),
@@ -82,6 +192,7 @@ pub fn load_index(scope: MemoryScope) -> LoadedIndex {
 
     let mut content = String::new();
     let mut truncated = false;
+    // Лимит применяем после чтения всего файла.
     for line in raw.lines() {
         if content.lines().count() >= MAX_INDEX_LINES
             || content.len() + line.len() + 1 > MAX_INDEX_BYTES
@@ -101,6 +212,7 @@ pub fn load_index(scope: MemoryScope) -> LoadedIndex {
 /// Returns an empty string when no index has any content, so nothing is
 /// injected for users without memories yet.
 pub fn render_memory_block() -> String {
+    // Загружаем два отдельных текстовых источника контекста.
     let global = load_index(MemoryScope::Global);
     let project = load_index(MemoryScope::Project);
 
@@ -146,6 +258,7 @@ pub fn render_memory_block() -> String {
 /// Parse a fact line of the form `- [YYYY-MM-DD HH:MM:SS] fact text`.
 /// Returns the fact text (without timestamp), or `None` if the line is not a fact.
 pub(crate) fn parse_fact_text(line: &str) -> Option<&str> {
+    // ? над Option отбрасывает строку неподходящего формата.
     let rest = line.strip_prefix("- [")?;
     let end = rest.find("] ")?;
     let stamp = &rest[..end];
@@ -157,6 +270,7 @@ pub(crate) fn parse_fact_text(line: &str) -> Option<&str> {
 }
 
 /// Normalize a fact for comparison: trim, collapse whitespace, lowercase.
+// Сравнение нормализованного текста, не семантический поиск.
 pub(crate) fn normalize(s: &str) -> String {
     s.split_whitespace()
         .collect::<Vec<_>>()
@@ -191,10 +305,12 @@ pub fn write_fact(content: &str, scope: MemoryScope) -> Result<WriteOutcome, Str
     }
 
     let path = index_path(scope);
+    // Причина ошибки чтения здесь не сохраняется.
     let existing = fs::read_to_string(&path).unwrap_or_default();
 
     // Skip exact duplicates — the fact is already in context every session
     let new_norm = normalize(content);
+    // Проверяем уже распознанные факты на текстовый дубликат.
     let duplicate = existing
         .lines()
         .filter_map(parse_fact_text)
@@ -204,6 +320,7 @@ pub fn write_fact(content: &str, scope: MemoryScope) -> Result<WriteOutcome, Str
     }
 
     // Enforce the cap before appending
+    // Сравниваем текущий размер, без длины будущей записи.
     let line_count = existing.lines().count();
     if line_count >= MAX_INDEX_LINES || existing.len() >= MAX_INDEX_BYTES {
         return Err(format!(
@@ -223,6 +340,7 @@ pub fn write_fact(content: &str, scope: MemoryScope) -> Result<WriteOutcome, Str
     let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
     let entry = format!("- [{}] {}\n", timestamp, content);
 
+    // Открываем файл для добавления, не для полной замены.
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -260,6 +378,7 @@ pub fn remove_fact(query: &str, scope: MemoryScope) -> Result<Vec<String>, Strin
         }
     }
 
+    // Точное совпадение приоритетно; иначе ищем уникальный фрагмент.
     let matched = if !exact.is_empty() {
         exact
     } else {
@@ -283,6 +402,7 @@ pub fn remove_fact(query: &str, scope: MemoryScope) -> Result<Vec<String>, Strin
             }
             1 => partial,
             _ => {
+                // При неоднозначности показываем несколько сокращённых вариантов.
                 let candidates: Vec<String> = partial
                     .iter()
                     .take(5)
@@ -314,11 +434,13 @@ pub fn remove_fact(query: &str, scope: MemoryScope) -> Result<Vec<String>, Strin
         .map(|(_, l)| *l)
         .collect();
 
+    // Пересобираем сохранённые строки с LF.
     let mut new_content = keep.join("\n");
     if !new_content.is_empty() && raw.ends_with('\n') {
         new_content.push('\n');
     }
 
+    // Записываем новый индекс через временный файл.
     atomic_write(&path, &new_content)?;
     Ok(removed)
 }
@@ -329,8 +451,10 @@ fn atomic_write(path: &PathBuf, content: &str) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create memory directory: {}", e))?;
     }
+    // Фиксированное имя временного файла в том же каталоге.
     let tmp = path.with_extension("md.tmp");
     fs::write(&tmp, content).map_err(|e| format!("Failed to write temp file: {}", e))?;
+    // Системная замена; гарантия долговечности требует дополнительных мер.
     fs::rename(&tmp, path).map_err(|e| format!("Failed to update memory index: {}", e))?;
     Ok(())
 }

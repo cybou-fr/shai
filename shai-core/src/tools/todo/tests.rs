@@ -1,3 +1,32 @@
+//! # Урок 77. Проверки общего состояния Todo
+//!
+//! create_test_storage создаёт Arc общего хранилища, а вспомогательная
+//! функция формирует входную запись из &str и TodoStatus.
+//! to_string создаёт владеющий текст. #[tokio::test] даёт возможность
+//! ожидать асинхронные операции над RwLock.
+//!
+//! Тест пустого хранилища проверяет нулевую длину снимка.
+//! Тест replace_all сравнивает содержимое после замены.
+//! Конверсия input.into() проверяется через content, matches!
+//! статуса, непустые id/даты и равенство начальных timestamp.
+//! Она не доказывает глобальную уникальность UUID.
+//!
+//! Тесты TodoReadTool и TodoWriteTool проверяют Success,
+//! форматированное сообщение и todo_count. json!(n) создаёт
+//! serde_json::Value; Some(&json!(n)) сравнивается с результатом
+//! HashMap::get. Пустой Vec проверяется как допустимая операция.
+//! Сценарий replace_existing подтверждает, что предыдущий список
+//! не добавляется к новому, а полностью исчезает из текущего состояния.
+//! Тесты read/write и shared_storage проверяют видимость обновлений
+//! через один Arc, а не копирование всей базы.
+//!
+//! Несколько подготовительных вызовов не проверяют результат явно;
+//! некоторые метаданные проверяются только при Some. Более строгие
+//! тесты могли бы утверждать обязательность всех полей.
+//! Здесь нет отдельного теста конкурентных замен, стабильности id,
+//! долговременного хранения или соответствия статусу реального действия.
+//! Тесты не запускались в данном документационном проходе.
+
 #[cfg(test)]
 mod tests {
     use crate::tools::{
@@ -8,6 +37,7 @@ mod tests {
     use std::sync::Arc;
 
     // Helper function to create test storage
+    // Новый общий store для независимого тестового сценария.
     fn create_test_storage() -> Arc<TodoStorage> {
         Arc::new(TodoStorage::new())
     }
@@ -45,6 +75,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Проверяем преобразование входного объекта в полную запись.
     async fn test_todo_item_input_from_conversion() {
         let input = create_sample_todo_input("Test conversion", TodoStatus::InProgress);
         let item: TodoItem = input.into();
@@ -125,6 +156,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Старый список должен быть заменён, а не объединён.
     async fn test_todo_write_tool_replace_existing() {
         let storage = create_test_storage();
         let write_tool = TodoWriteTool::new(storage.clone());
@@ -200,6 +232,7 @@ mod tests {
     }
 
     #[tokio::test]
+    // Два инструмента разделяют один Arc хранилища.
     async fn test_shared_storage_between_tools() {
         let storage = create_test_storage();
         let read_tool = TodoReadTool::new(storage.clone());

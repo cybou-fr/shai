@@ -112,6 +112,24 @@ limitations under the License.
 
 Практика: проследить, как фабрика McpConfig создаёт McpClient, как обнаруженные описания становятся AnyTool и как ответ внешнего сервера превращается в ToolResult. Сравнить три транспорта и их границы доверия. Различать RPC-успех, успех удалённой операции, локальное разрешение агента и OAuth-авторизацию. Для OAuth изучить роли, authorization code, PKCE, state, loopback callback и сроки действия токена. Отдельно проверить, что интеграционный тест с ранним return не подтверждает успешность соединения. Исполняемый код не изменён.
 
+## Часть IX. HTTP, состояние задач и долговременная память
+
+69. [Fetch: назначение сетевого инструмента](../../shai-core/src/tools/fetch/mod.rs).
+70. [HTTP-параметры и методы](../../shai-core/src/tools/fetch/structs.rs).
+71. [HTTP-клиент, ответы и границы доверия](../../shai-core/src/tools/fetch/fetch.rs).
+72. [Тесты Fetch](../../shai-core/src/tools/fetch/tests.rs).
+73. [Frontmatter и строковый парсер](../../shai-core/src/tools/frontmatter.rs).
+74. [Todo: рабочий список](../../shai-core/src/tools/todo/mod.rs).
+75. [TodoStorage, RwLock и статусы](../../shai-core/src/tools/todo/structs.rs).
+76. [TodoRead/Write, From, UUID и замена списка](../../shai-core/src/tools/todo/todo.rs).
+77. [Тесты общего состояния](../../shai-core/src/tools/todo/tests.rs).
+78. [Долговременная память: структура модуля](../../shai-core/src/tools/memory/mod.rs).
+79. [MemoryScope, enum и Display](../../shai-core/src/tools/memory/structs.rs).
+80. [Файловый индекс, нормализация, контекст и атомарная замена](../../shai-core/src/tools/memory/memory.rs).
+81. [Тесты памяти, RAII и переменные окружения](../../shai-core/src/tools/memory/tests.rs).
+
+Практика: сравнить сетевой запрос с вызовом MCP, изучить преобразование HTTP-статуса в ToolResult; проследить, как общий TodoStorage хранит рабочий план, а MEMORY.md сохраняет факты между сессиями. Различать лимит контекста, размер файла и токены модели; рассмотреть область доверия для текста, попадающего в промпт. Следующие главы разберут Skills и обнаружение промптов. Наблюдения об ограничениях предназначены для будущих тестов; исполняемый код сохранён.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -127,7 +145,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 67. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 80. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -243,11 +261,11 @@ limitations under the License.
 - [x] [`shai-core/src/tools/bash/mod.rs`](../../shai-core/src/tools/bash/mod.rs)
 - [x] [`shai-core/src/tools/bash/structs.rs`](../../shai-core/src/tools/bash/structs.rs)
 - [x] [`shai-core/src/tools/bash/tests.rs`](../../shai-core/src/tools/bash/tests.rs)
-- [ ] [`shai-core/src/tools/fetch/fetch.rs`](../../shai-core/src/tools/fetch/fetch.rs)
-- [ ] [`shai-core/src/tools/fetch/mod.rs`](../../shai-core/src/tools/fetch/mod.rs)
-- [ ] [`shai-core/src/tools/fetch/structs.rs`](../../shai-core/src/tools/fetch/structs.rs)
-- [ ] [`shai-core/src/tools/fetch/tests.rs`](../../shai-core/src/tools/fetch/tests.rs)
-- [ ] [`shai-core/src/tools/frontmatter.rs`](../../shai-core/src/tools/frontmatter.rs)
+- [x] [`shai-core/src/tools/fetch/fetch.rs`](../../shai-core/src/tools/fetch/fetch.rs)
+- [x] [`shai-core/src/tools/fetch/mod.rs`](../../shai-core/src/tools/fetch/mod.rs)
+- [x] [`shai-core/src/tools/fetch/structs.rs`](../../shai-core/src/tools/fetch/structs.rs)
+- [x] [`shai-core/src/tools/fetch/tests.rs`](../../shai-core/src/tools/fetch/tests.rs)
+- [x] [`shai-core/src/tools/frontmatter.rs`](../../shai-core/src/tools/frontmatter.rs)
 - [x] [`shai-core/src/tools/fs/edit/edit.rs`](../../shai-core/src/tools/fs/edit/edit.rs)
 - [x] [`shai-core/src/tools/fs/edit/mod.rs`](../../shai-core/src/tools/fs/edit/mod.rs)
 - [x] [`shai-core/src/tools/fs/edit/structs.rs`](../../shai-core/src/tools/fs/edit/structs.rs)
@@ -286,10 +304,10 @@ limitations under the License.
 - [x] [`shai-core/src/tools/mcp/mcp_stdio.rs`](../../shai-core/src/tools/mcp/mcp_stdio.rs)
 - [x] [`shai-core/src/tools/mcp/mod.rs`](../../shai-core/src/tools/mcp/mod.rs)
 - [x] [`shai-core/src/tools/mcp/tests.rs`](../../shai-core/src/tools/mcp/tests.rs)
-- [ ] [`shai-core/src/tools/memory/memory.rs`](../../shai-core/src/tools/memory/memory.rs)
-- [ ] [`shai-core/src/tools/memory/mod.rs`](../../shai-core/src/tools/memory/mod.rs)
-- [ ] [`shai-core/src/tools/memory/structs.rs`](../../shai-core/src/tools/memory/structs.rs)
-- [ ] [`shai-core/src/tools/memory/tests.rs`](../../shai-core/src/tools/memory/tests.rs)
+- [x] [`shai-core/src/tools/memory/memory.rs`](../../shai-core/src/tools/memory/memory.rs)
+- [x] [`shai-core/src/tools/memory/mod.rs`](../../shai-core/src/tools/memory/mod.rs)
+- [x] [`shai-core/src/tools/memory/structs.rs`](../../shai-core/src/tools/memory/structs.rs)
+- [x] [`shai-core/src/tools/memory/tests.rs`](../../shai-core/src/tools/memory/tests.rs)
 - [x] [`shai-core/src/tools/mod.rs`](../../shai-core/src/tools/mod.rs)
 - [ ] [`shai-core/src/tools/prompts/discovery.rs`](../../shai-core/src/tools/prompts/discovery.rs)
 - [ ] [`shai-core/src/tools/prompts/mod.rs`](../../shai-core/src/tools/prompts/mod.rs)
@@ -298,10 +316,10 @@ limitations under the License.
 - [ ] [`shai-core/src/tools/skills/mod.rs`](../../shai-core/src/tools/skills/mod.rs)
 - [ ] [`shai-core/src/tools/skills/skill_tool.rs`](../../shai-core/src/tools/skills/skill_tool.rs)
 - [ ] [`shai-core/src/tools/tests_llm.rs`](../../shai-core/src/tools/tests_llm.rs)
-- [ ] [`shai-core/src/tools/todo/mod.rs`](../../shai-core/src/tools/todo/mod.rs)
-- [ ] [`shai-core/src/tools/todo/structs.rs`](../../shai-core/src/tools/todo/structs.rs)
-- [ ] [`shai-core/src/tools/todo/tests.rs`](../../shai-core/src/tools/todo/tests.rs)
-- [ ] [`shai-core/src/tools/todo/todo.rs`](../../shai-core/src/tools/todo/todo.rs)
+- [x] [`shai-core/src/tools/todo/mod.rs`](../../shai-core/src/tools/todo/mod.rs)
+- [x] [`shai-core/src/tools/todo/structs.rs`](../../shai-core/src/tools/todo/structs.rs)
+- [x] [`shai-core/src/tools/todo/tests.rs`](../../shai-core/src/tools/todo/tests.rs)
+- [x] [`shai-core/src/tools/todo/todo.rs`](../../shai-core/src/tools/todo/todo.rs)
 - [x] [`shai-core/src/tools/types.rs`](../../shai-core/src/tools/types.rs)
 - [ ] [`shai-http/Cargo.toml`](../../shai-http/Cargo.toml)
 - [ ] [`shai-http/src/apis/mod.rs`](../../shai-http/src/apis/mod.rs)
