@@ -1,3 +1,16 @@
+# УЧЕБНИК SHAI — 01. Workspace и Cargo
+# TOML — текстовый формат конфигурации. Строки с # являются комментариями.
+# [workspace] объединяет несколько пакетов Cargo в один проект. У них общий
+# Cargo.lock и по умолчанию общий каталог target для результатов сборки.
+# resolver = "2" выбирает второй алгоритм разрешения features зависимостей:
+# например, он лучше разделяет features обычных и build-зависимостей.
+# members — массив путей к пакетам, а не список зависимостей между ними.
+# Зависимости конкретного пакета задаются в его собственном Cargo.toml.
+# shai-macros: генерация кода; shai-llm: общение с моделями;
+# shai-core: агент и инструменты; shai-cli: терминал; shai-http: HTTP API.
+# cargo check --workspace проверяет типы; cargo test --workspace запускает тесты.
+# cargo check -p shai-core ограничивает проверку одним пакетом.
+
 [workspace]
 resolver = "2"
 members = ["shai-macros", "shai-llm", "shai-core", "shai-cli", "shai-http"]
