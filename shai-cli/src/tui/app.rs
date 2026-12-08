@@ -1,6 +1,132 @@
 #![allow(clippy::collapsible_if)]
 #![allow(clippy::large_enum_variant)]
 #![allow(clippy::collapsible_match)]
+//! # Урок 200. App: асинхронный Event Loop и жизненный цикл TUI
+//!
+//! App — композиция объектов, а не один большой виджет.
+//! AppRunningAgent содержит JoinHandle, broadcast Receiver,
+//! AgentController и описания tools. Контроллер отправляет команды
+//! исполнительному ядру; Receiver получает события в обратном направлении.
+//! Option<AppRunningAgent> различает наличие и отсутствие живого агента.
+//! Option<Terminal<CrosstermBackend<io::Stdout>>> хранит терминал
+//! после его инициализации. Generic backend определяет способ вывода.
+//! Lifetime 'a у App связывает заимствованные данные UiState/InputArea;
+//! он не задаёт длительность выполнения агента или Tokio-задачи.
+//! pub(crate) ограничивает доступ границами этого crate.
+//!
+//! ## Создание и замена агента
+//!
+//! start_agent выбирает профиль через Option<&str>. Для заданного имени
+//! AgentConfig::load читает настройки, метаданные копируются в AgentMeta,
+//! AgentBuilder::from_config асинхронно создаёт компоненты. MCP-статусы
+//! копируются из builder до build. В ветке default ShaiConfig::get_llm
+//! возвращает клиента и model, coder создаёт готового агента.
+//! Box<dyn Agent> скрывает конкретный тип за trait object.
+//! В default-ветке старые MCP-статусы явно не очищаются.
+//! Баннер формируется из локальных метаданных, не из сетевого ответа.
+//!
+//! controller() и watch() вызываются до tokio::spawn, поэтому UI
+//! имеет канал управления и подписку до начала agent.run().
+//! async move переносит agent в отдельную Future. JoinHandle<()>
+//! сохраняется, а AgentResult только логируется через Debug:
+//! этот путь может записывать чувствительную историю.
+//! self.agent = Some(...) публикует комплект ресурсов в App.
+//! Список tools сначала пуст, saved_prompts загружаются с диска;
+//! ошибка set_active_prompts игнорируется.
+//! start_agent сам по себе не очищает старый AgentState.
+//! Не следует считать локальные счётчики и метки автоматически
+//! синхронизированными со всеми изменениями ядра.
+//!
+//! swap_agent сначала пытается получить trace, затем Option::take
+//! перемещает прежнего агента наружу и оставляет None.
+//! terminate и handle.await ожидают завершение, но ошибки подавляются,
+//! дедлайн не задаётся. Затем запускается новый агент и загружается trace.
+//! Если создание нового агента завершится ошибкой, прежний уже остановлен.
+//! Если get_trace или load_trace не удались, история может не перенестись.
+//! Нет транзакционного swap с rollback; локальные UI-состояния в этом
+//! методе явно не обнуляются.
+//!
+//! ## Восстановление сессии
+//!
+//! SessionPersist читает JSON синхронно и преобразует ошибку в io::Error.
+//! ID из DTO присваивается SessionManager. Trace клонируется и передаётся
+//! контроллеру, но Result load_trace игнорируется: успех функции не
+//! доказывает, что ядро действительно восстановило историю.
+//! Из User Text filter_map собирает строки для истории ввода.
+//! render_restored_trace проецирует только User/Assistant Text;
+//! Tool, System, изображения и другие части не отображаются.
+//! Assistant добавляется как простой текст с маркером, не тем же путём
+//! форматирования, что обычный BrainResult. Rendered history не является
+//! полным trace и не должна использоваться для его реконструкции.
+//! Метод дописывает отображение, не очищая старое содержимое сам.
+//! Прокрутка сбрасывается вниз и обновляется status bar.
+//!
+//! ## Обработка событий
+//!
+//! receive_agent_event использует recv().await.ok().
+//! У broadcast ошибки Closed и Lagged имеют разный смысл,
+//! но обе здесь превращаются в None. Потеря событий не диагностируется
+//! и не сопровождается восстановлением полного снимка состояния.
+//! После закрытия канала ветка select может постоянно быть готовой,
+//! поскольку self.agent остаётся Some; это риск busy loop.
+//! AgentState обновляется перед RenderManager, затем App применяет
+//! специальные реакции на StatusChanged и TokenUsage.
+//! Любой статус кроме Paused помечается как agent_running, включая
+//! возможные терминальные статусы; это упрощённая UI-проекция.
+//! При Paused контроллер запрашивает trace и запускает detached task
+//! с SessionPersist::save_session. std::fs в ней всё равно синхронный,
+//! JoinHandle не хранится, порядок параллельных сохранений не гарантирован.
+//! StatusBar получает накопленные токены. refresh_status_bar читает CWD
+//! и при необходимости синхронно запускает git rev-parse.
+//! Неудачное обновление ветки не очищает старое значение здесь,
+//! а медленный внешний процесс способен задержать обработку UI.
+//!
+//! ## Вложенные экраны
+//!
+//! App::new строит тему, shortcuts, input, renderer и менеджеры.
+//! Внутренние объекты могут независимо читать TuiConfig.
+//! suspend_event_reader присваивает None и уничтожает EventStream;
+//! resume_event_reader создаёт новый. Исходный комментарий объясняет
+//! общий reader Crossterm и конфликт двух одновременно активных потоков.
+//! Это управление владением ресурсом, а не просто скрытие виджета.
+//! Вложенный экран должен возвращать управление основному reader.
+//!
+//! ## Главный цикл
+//!
+//! run вызывает try_run().await, затем выполняет DisableMouseCapture,
+//! PopKeyboardEnhancementFlags, flush и disable_raw_mode.
+//! Ошибки cleanup игнорируются; исходная ошибка try_run печатается,
+//! но run возвращает Ok. Здесь нет единого RAII guard,
+//! а явный ratatui::restore/LeaveAlternateScreen в этом методе отсутствует;
+//! полный эффект зависит от режима и инициализации backend.
+//! Паника или отмена Future могут обойти этот обычный путь cleanup.
+//!
+//! try_run запускает агента до открытия полноэкранного терминала.
+//! Ratatui инициализирует backend и viewport, включается mouse capture,
+//! в историю добавляются приветствие и баннер. Затем восстанавливается
+//! сессия, открывается начальный picker или отправляется initial_prompt.
+//! Ошибки отправки initial_prompt игнорируются.
+//! interval(100 ms) создаёт тикер анимации, а не поток LLM-токенов.
+//!
+//! while !ui_state.exit сначала вызывает draw_ui, затем Option::take
+//! временно вынимает reader из self. Это позволяет select одновременно
+//! заимствовать &mut self для receive_agent_event и отдельно reader.
+//! tokio::select! ждёт одну из трёх Future: событие агента,
+//! ввод Crossterm или тик. Ветка не означает отдельный OS thread.
+//! Невыбранные Future отменяются путём Drop; recv/next должны
+//! учитываться с точки зрения cancellation safety.
+//! Перед вызовом обработчика reader возвращается в self, чтобы
+//! вложенный экран мог suspend/resume его. После обработчика
+//! он снова извлекается, а в конце итерации сохраняется.
+//! При тике проверяется отложенный Enter. После select вызывается
+//! check_permission_queue. Обработчики await выполняются последовательно
+//! в основном UI loop; длительная операция задерживает другие события.
+//! Ошибки чтения клавиатуры и конец EventStream не обрабатываются
+//! отдельно, а ошибка draw_ui заменяется общей строкой без причины.
+//! Выход по флагу не вызывает явный terminate/join агента в try_run.
+//! Это вопросы для отдельного аудита корректного shutdown.
+//! Исходная логика сохранена, TUI и тесты не запускались.
+
 use std::io::{self, Write};
 
 use crossterm::execute;
@@ -101,6 +227,7 @@ impl App<'_> {
             )
         };
 
+        // Каналы получаем до переноса агента в фоновую Future.
         let controller = agent.controller();
         let events = agent.watch();
         let handle = tokio::spawn(async move {
@@ -131,6 +258,7 @@ impl App<'_> {
 
     async fn receive_agent_event(&mut self) -> Option<AgentEvent> {
         if let Some(ref mut agent) = self.agent {
+            // Closed и Lagged превращаются в None: потеря событий не различается.
             agent.events.recv().await.ok()
         } else {
             None
@@ -187,6 +315,7 @@ impl App<'_> {
             .set_session_id(&session.session_id);
 
         if let Some(ref agent) = self.agent {
+            // Восстановление UI продолжится даже при ошибке загрузки ядра.
             let _ = agent.controller.load_trace(session.trace.clone()).await;
         }
 
@@ -219,6 +348,7 @@ impl App<'_> {
             None
         };
 
+        // take переносит прежнего агента и оставляет None.
         if let Some(agent) = self.agent.take() {
             let _ = agent.controller.terminate().await;
             let _ = agent.handle.await;
@@ -248,6 +378,7 @@ impl App<'_> {
                 if let Some(ref agent_ref) = self.agent {
                     if let Ok(trace) = agent_ref.controller.get_trace().await {
                         let sid = self.agent_state.session_manager().session_id().to_string();
+                        // Сохранение best-effort; результат фоновой задачи не ожидается.
                         tokio::spawn(async move {
                             if let Err(e) =
                                 shai_core::session::SessionPersist::save_session(&sid, trace)
@@ -439,8 +570,10 @@ impl App<'_> {
             self.draw_ui()
                 .map_err(|_| -> Box<dyn std::error::Error> { "oops... (x_x)'".into() })?;
 
+            // Отделяем владение reader от &mut self для select.
             let mut reader = self.event_reader.take().unwrap_or_default();
 
+            // Ждём один из трёх источников событий, не три OS threads.
             tokio::select! {
                 agent_event = self.receive_agent_event(), if self.agent.is_some() => {
                     self.event_reader = Some(reader);

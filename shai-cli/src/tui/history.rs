@@ -1,3 +1,77 @@
+//! # Урок 212. ConversationHistory: scrollback, ANSI и геометрия терминала
+//!
+//! ConversationHistory хранит VecDeque<ConversationLine>,
+//! scroll_offset и visible_height. MAX_SCROLLBACK_LINES=5000
+//! ограничивает число логических строк, а не байты и не число
+//! экранных строк после переноса. VecDeque::with_capacity
+//! резервирует память, но сама по себе не устанавливает лимит.
+//! add_text через lines() создаёт String на строку, push_back
+//! добавляет её и pop_front вытесняет старую при превышении.
+//! lines() не сохраняет отдельную пустую строку после
+//! последнего LF. Одна очень длинная строка не ограничена.
+//! add_system_text добавляет пустой разделитель и маркер
+//! только первой строки; лимит проверяется после каждого push.
+//!
+//! ## Прокрутка
+//!
+//! offset=0 означает низ истории, а не начало.
+//! scroll_up вычисляет max_scroll из числа логических строк
+//! и visible_height, затем увеличивает offset с min.
+//! scroll_down использует saturating_sub, чтобы не получить
+//! отрицательное usize. scroll_to_bottom устанавливает 0.
+//! clear удаляет строки и сбрасывает offset, но не visible_height.
+//! При resize или вытеснении строк offset не пересчитывается
+//! в add_text. at_bottom проверяет только числовой ноль.
+//! В draw offset трактуется как число экранных строк, а
+//! scroll_up ограничивает его логическими строками — это
+//! расхождение для длинного текста с wrap.
+//!
+//! ## Отрисовка
+//!
+//! Rect содержит область в терминальных координатах.
+//! draw запоминает высоту, пропускает пустую историю или
+//! нулевую высоту. На каждом вызове все сохранённые строки
+//! собираются в Vec<&str>, затем join создаёт новый String.
+//! ansi_to_tui::IntoText разбирает управляющие последовательности
+//! в Ratatui Text с линиями, spans и стилями.
+//! Это преобразование текста, не полноценный эмулятор терминала.
+//! patch_default_style проходит &mut lines и spans, заменяет
+//! None/Color::Reset на цвета темы, сохраняя явно заданные цвета.
+//! Это нужно, чтобы сброс ANSI не открывал фон терминала
+//! внутри области с собственной палитрой приложения.
+//!
+//! line.width() учитывает ширину отображения, отличную
+//! от числа UTF-8 байтов. div_ceil(width) оценивает число
+//! строк переноса. Для пустой строки используется 1,
+//! для width=0 отдельная ветка исключает деление на ноль.
+//! Оценка ceil не обязана совпадать с алгоритмом word wrapping
+//! Paragraph, особенно с длинными словами, пробелами и Unicode.
+//! skip_from_top = total_rows.saturating_sub(offset+height)
+//! выбирает начало окна; min(u16::MAX) ограничивает
+//! приведение в тип scroll API. Если реальный scrollback
+//! занимает больше 65535 строк, низ может стать недоступным.
+//! Paragraph::wrap(Wrap { trim:false }) сохраняет пробелы,
+//! scroll((vertical, horizontal)) задаёт смещение,
+//! render_widget рисует в область Frame.
+//! При ошибке ANSI parsing fallback использует Text::from
+//! и считает только логические строки, не все переносы.
+//! Повторное построение всего текста на каждом кадре
+//! может быть дорогим; кэш разметки здесь отсутствует.
+//!
+//! ## Экспорт
+//!
+//! raw_text удаляет распознанные ANSI-коды и соединяет строки LF.
+//! strip_ansi вручную использует chars().peekable(): ESC [
+//! начинает CSI, затем символы пропускаются до ASCII-буквы.
+//! Это неполный parser: допустимые финальные байты CSI
+//! не ограничены буквами, OSC и другие семейства не обработаны.
+//! Незавершённая последовательность может поглотить остаток.
+//! Не используйте helper как универсальный sanitizer.
+//! raw_text — обрезанный scrollback представления,
+//! не доказательство полного агентного trace.
+//! Текст может содержать конфиденциальные данные.
+//! Исходная логика сохранена; TUI и тесты не запускались.
+
 use std::collections::VecDeque;
 
 use ansi_to_tui::IntoText;
@@ -56,6 +130,7 @@ impl ConversationHistory {
     /// Add rendered text lines to the history
     pub fn add_text(&mut self, text: &str) {
         for line in text.lines() {
+            // Лимит относится к строкам, а не байтам.
             self.lines.push_back(ConversationLine {
                 text: line.to_string(),
             });
@@ -97,6 +172,7 @@ impl ConversationHistory {
 
     /// Scroll up by `n` lines
     pub fn scroll_up(&mut self, n: usize) {
+        // Здесь считаются логические строки, а draw использует экранные.
         let max_scroll = self.lines.len().saturating_sub(self.visible_height.max(1));
         self.scroll_offset = (self.scroll_offset + n).min(max_scroll);
     }
@@ -146,6 +222,7 @@ impl ConversationHistory {
         // up by scroll_offset lines from the bottom.
         let start = 0;
         let end = self.lines.len();
+        // На каждом кадре заново объединяем весь scrollback.
         let combined: String = self
             .lines
             .range(start..end)
@@ -169,6 +246,7 @@ impl ConversationHistory {
                         if w == 0 {
                             1
                         } else {
+                            // Оценка wrap, не точное воспроизведение алгоритма Paragraph.
                             w.div_ceil(width).max(1)
                         }
                     })

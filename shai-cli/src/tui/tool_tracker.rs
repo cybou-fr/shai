@@ -1,3 +1,37 @@
+//! # Урок 209. ToolTracker: корреляция вызовов и монотонное время
+//!
+//! running — HashMap<String, ToolCall>, start_times — HashMap
+//! с теми же ключами и Instant. Один ID связывает описание
+//! инструмента и время его появления в интерфейсе.
+//! Instant монотонен, elapsed измеряет прошедший интервал,
+//! не timestamp UTC и не обязательно точное время исполнения.
+//! start_tool клонирует ID и перемещает call в карту.
+//! Повторный ID заменяет запись и время, порядок HashMap
+//! не гарантирован. Две карты должны поддерживать согласованность.
+//!
+//! complete_tool удаляет ключ из обеих карт, даже если его нет.
+//! При Success копируется output и извлекается primary param
+//! через PrettyFormatter. Название last_file_path условно:
+//! для разных инструментов первичный параметр может быть командой
+//! или другим текстом, а не реальным путём к файлу.
+//! Error/Denied не сбрасывают последний успешный output.
+//! Таким образом, viewer может показывать прежний результат
+//! после новой ошибки. Вывод хранится целиком, отдельного
+//! лимита и redaction в данном типе нет.
+//! Если завершение потеряно, запись может остаться running.
+//! При получении Completed без Started результат всё равно
+//! обновляется в ветке Success.
+//!
+//! iter возвращает impl Iterator<Item=(&String,&ToolCall)>:
+//! конкретный тип скрыт, элементы заимствованы из self.
+//! elapsed возвращает Option<Duration>, map вызывается только
+//! при найденном ключе. last_output и last_file_path через
+//! as_deref возвращают Option<&str> без копирования.
+//! Default делегирует new. Тесты проверяют старт/завершение,
+//! ошибку при пустом прежнем output, elapsed и два ID.
+//! Они не проверяют потерю событий, дубли или stale output
+//! после успеха и последующей ошибки. Код сохранён.
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -28,8 +62,10 @@ impl ToolTracker {
     }
 
     pub fn complete_tool(&mut self, call: &ToolCall, result: &ToolResult) {
+        // Корреляция по ID, не по имени инструмента.
         self.running.remove(&call.tool_call_id);
         self.start_times.remove(&call.tool_call_id);
+        // Ошибка оставляет предыдущий успешный output.
         if let ToolResult::Success { output, .. } = result {
             let file_path =
                 PrettyFormatter::extract_primary_param(&call.parameters, &call.tool_name)

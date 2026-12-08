@@ -322,6 +322,25 @@ limitations under the License.
 
 Практика: нарисовать frame с четырёхбайтовой длиной little-endian, проследить вытеснение кольцевого буфера и различать отсутствие exit code и успех. Сопоставить RawFd и OwnedFd, String и CString, Drop и асинхронную/потоковую очистку. Проследить master/slave, fork/exec, termios и SIGWINCH. Проверить границы доверия локального сокета и shell hooks. Все десять Rust-файлов fc и shell прошли первый учебный проход. Исходное поведение сохранено; сборка, тесты, shell и IPC не запускались.
 
+## Часть XXV. Архитектура TUI, Event Loop и локальное состояние
+
+199. [TUI: карта терминального интерфейса](../../shai-cli/src/tui/mod.rs).
+200. [App: Event Loop, lifecycle и каналы](../../shai-cli/src/tui/app.rs).
+201. [AgentMeta: строки и заимствование](../../shai-cli/src/tui/agent_meta.rs).
+202. [AgentState: локальная проекция событий](../../shai-cli/src/tui/agent_state.rs).
+203. [UiState: состояния и модальные окна](../../shai-cli/src/tui/ui_state.rs).
+204. [AgentHandler: общий trait](../../shai-cli/src/tui/handler.rs).
+205. [Modal: generic alternate screen](../../shai-cli/src/tui/modal.rs).
+206. [McpManager: снимок статусов](../../shai-cli/src/tui/mcp_manager.rs).
+207. [SessionManager: ID и последний ответ](../../shai-cli/src/tui/session_manager.rs).
+208. [TokenCounter: usage и переполнение](../../shai-cli/src/tui/token_counter.rs).
+209. [ToolTracker: корреляция и Instant](../../shai-cli/src/tui/tool_tracker.rs).
+210. [PermissionManager: FIFO](../../shai-cli/src/tui/perm_manager.rs).
+211. [RenderManager: форматирование и sticky scroll](../../shai-cli/src/tui/renderer.rs).
+212. [ConversationHistory: ANSI, scrollback и wrap](../../shai-cli/src/tui/history.rs).
+
+Практика: проследить tokio::select! между вводом, AgentEvent и таймером; объяснить Option::take, владение EventStream и работу вложенного экрана. Различать trace, scrollback и локальные проекции, FIFO разрешений и реальную авторизацию. Проверить корреляцию инструментов, потерю broadcast-событий и расчёт прокрутки при wrap. Исходная логика сохранена. Сборка, TUI и тесты не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -337,7 +356,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 193. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 207. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -357,10 +376,10 @@ limitations under the License.
 - [x] [`shai-cli/src/shell/pty.rs`](../../shai-cli/src/shell/pty.rs)
 - [x] [`shai-cli/src/shell/rc.rs`](../../shai-cli/src/shell/rc.rs)
 - [x] [`shai-cli/src/shell/terminal.rs`](../../shai-cli/src/shell/terminal.rs)
-- [ ] [`shai-cli/src/tui/agent_meta.rs`](../../shai-cli/src/tui/agent_meta.rs)
+- [x] [`shai-cli/src/tui/agent_meta.rs`](../../shai-cli/src/tui/agent_meta.rs)
 - [ ] [`shai-cli/src/tui/agent_picker.rs`](../../shai-cli/src/tui/agent_picker.rs)
-- [ ] [`shai-cli/src/tui/agent_state.rs`](../../shai-cli/src/tui/agent_state.rs)
-- [ ] [`shai-cli/src/tui/app.rs`](../../shai-cli/src/tui/app.rs)
+- [x] [`shai-cli/src/tui/agent_state.rs`](../../shai-cli/src/tui/agent_state.rs)
+- [x] [`shai-cli/src/tui/app.rs`](../../shai-cli/src/tui/app.rs)
 - [ ] [`shai-cli/src/tui/auth/auth.rs`](../../shai-cli/src/tui/auth/auth.rs)
 - [ ] [`shai-cli/src/tui/auth/config_env.rs`](../../shai-cli/src/tui/auth/config_env.rs)
 - [ ] [`shai-cli/src/tui/auth/config_list.rs`](../../shai-cli/src/tui/auth/config_list.rs)
@@ -368,28 +387,28 @@ limitations under the License.
 - [ ] [`shai-cli/src/tui/auth/config_providers.rs`](../../shai-cli/src/tui/auth/config_providers.rs)
 - [ ] [`shai-cli/src/tui/auth/mod.rs`](../../shai-cli/src/tui/auth/mod.rs)
 - [ ] [`shai-cli/src/tui/command.rs`](../../shai-cli/src/tui/command.rs)
-- [ ] [`shai-cli/src/tui/handler.rs`](../../shai-cli/src/tui/handler.rs)
+- [x] [`shai-cli/src/tui/handler.rs`](../../shai-cli/src/tui/handler.rs)
 - [ ] [`shai-cli/src/tui/helper.rs`](../../shai-cli/src/tui/helper.rs)
-- [ ] [`shai-cli/src/tui/history.rs`](../../shai-cli/src/tui/history.rs)
+- [x] [`shai-cli/src/tui/history.rs`](../../shai-cli/src/tui/history.rs)
 - [ ] [`shai-cli/src/tui/input.rs`](../../shai-cli/src/tui/input.rs)
 - [ ] [`shai-cli/src/tui/key_handler.rs`](../../shai-cli/src/tui/key_handler.rs)
-- [ ] [`shai-cli/src/tui/mcp_manager.rs`](../../shai-cli/src/tui/mcp_manager.rs)
-- [ ] [`shai-cli/src/tui/mod.rs`](../../shai-cli/src/tui/mod.rs)
-- [ ] [`shai-cli/src/tui/modal.rs`](../../shai-cli/src/tui/modal.rs)
+- [x] [`shai-cli/src/tui/mcp_manager.rs`](../../shai-cli/src/tui/mcp_manager.rs)
+- [x] [`shai-cli/src/tui/mod.rs`](../../shai-cli/src/tui/mod.rs)
+- [x] [`shai-cli/src/tui/modal.rs`](../../shai-cli/src/tui/modal.rs)
 - [ ] [`shai-cli/src/tui/perm.rs`](../../shai-cli/src/tui/perm.rs)
 - [ ] [`shai-cli/src/tui/perm_alt_screen.rs`](../../shai-cli/src/tui/perm_alt_screen.rs)
-- [ ] [`shai-cli/src/tui/perm_manager.rs`](../../shai-cli/src/tui/perm_manager.rs)
+- [x] [`shai-cli/src/tui/perm_manager.rs`](../../shai-cli/src/tui/perm_manager.rs)
 - [ ] [`shai-cli/src/tui/prompt_picker.rs`](../../shai-cli/src/tui/prompt_picker.rs)
-- [ ] [`shai-cli/src/tui/renderer.rs`](../../shai-cli/src/tui/renderer.rs)
-- [ ] [`shai-cli/src/tui/session_manager.rs`](../../shai-cli/src/tui/session_manager.rs)
+- [x] [`shai-cli/src/tui/renderer.rs`](../../shai-cli/src/tui/renderer.rs)
+- [x] [`shai-cli/src/tui/session_manager.rs`](../../shai-cli/src/tui/session_manager.rs)
 - [ ] [`shai-cli/src/tui/session_picker.rs`](../../shai-cli/src/tui/session_picker.rs)
 - [ ] [`shai-cli/src/tui/shortcuts.rs`](../../shai-cli/src/tui/shortcuts.rs)
 - [ ] [`shai-cli/src/tui/statusbar.rs`](../../shai-cli/src/tui/statusbar.rs)
 - [ ] [`shai-cli/src/tui/suggestion.rs`](../../shai-cli/src/tui/suggestion.rs)
 - [ ] [`shai-cli/src/tui/theme.rs`](../../shai-cli/src/tui/theme.rs)
-- [ ] [`shai-cli/src/tui/token_counter.rs`](../../shai-cli/src/tui/token_counter.rs)
-- [ ] [`shai-cli/src/tui/tool_tracker.rs`](../../shai-cli/src/tui/tool_tracker.rs)
-- [ ] [`shai-cli/src/tui/ui_state.rs`](../../shai-cli/src/tui/ui_state.rs)
+- [x] [`shai-cli/src/tui/token_counter.rs`](../../shai-cli/src/tui/token_counter.rs)
+- [x] [`shai-cli/src/tui/tool_tracker.rs`](../../shai-cli/src/tui/tool_tracker.rs)
+- [x] [`shai-cli/src/tui/ui_state.rs`](../../shai-cli/src/tui/ui_state.rs)
 - [ ] [`shai-cli/src/tui/viewer.rs`](../../shai-cli/src/tui/viewer.rs)
 - [x] [`shai-core/Cargo.toml`](../../shai-core/Cargo.toml)
 - [x] [`shai-core/examples/benchmark_runner.rs`](../../shai-core/examples/benchmark_runner.rs)

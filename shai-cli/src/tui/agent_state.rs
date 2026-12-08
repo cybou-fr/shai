@@ -1,3 +1,39 @@
+//! # Урок 202. AgentState: проекция событий ядра в состояние UI
+//!
+//! AgentState объединяет ToolTracker, TokenCounter, PermissionManager,
+//! SessionManager, McpManager и Vec<TodoItem>. Это read model интерфейса:
+//! он не владеет самим AgentCore и не решает, разрешено ли действие.
+//! new создаёт независимые менеджеры. Accessors с &self возвращают
+//! заимствованные ссылки, с &mut self — эксклюзивный доступ.
+//! todos() возвращает &[TodoItem], скрывая возможность изменения Vec.
+//!
+//! AgentHandler реализуется с async_trait. handle_event принимает
+//! &AgentEvent и match обновляет нужный компонент.
+//! ToolCallStarted клонирует call в ToolTracker; Completed передаёт
+//! заимствованные call/result, не копируя всё событие.
+//! PermissionRequired копирует request_id и request в FIFO.
+//! Добавление в очередь не является выдачей разрешения:
+//! ответ ядру отправляет другой обработчик.
+//! TokenUsage содержит числа по ссылке; *input_tokens копирует u32.
+//! TodoUpdated заменяет весь локальный список, а не применяет patch.
+//! BrainResult с Ok(Assistant Text) и непустым trim обновляет
+//! последний ответ сессии. Match guard проверяет условие после шаблона.
+//! Ошибки и пустой текст сохраняют прежнее значение.
+//! Остальные события игнорируются через _.
+//!
+//! Эта проекция зависит от порядка и доставки broadcast.
+//! Дубликат TokenUsage будет суммирован повторно; пропущенный
+//! ToolCallCompleted может оставить устаревшую запись running.
+//! Нет номера версии, дедупликации событий и reconciliation.
+//! Смена агента не автоматически создаёт новый AgentState:
+//! проверяйте вызывающий код, прежде чем считать метрики per-agent.
+//!
+//! Тесты формируют синтетические AgentEvent и вызывают handler напрямую.
+//! Они проверяют запуск инструмента, токены, очередь разрешений,
+//! последний текст и snapshot Todo. Это unit-тесты проекции,
+//! не проверка реального LLM, конкурентной доставки или исполнения.
+//! Код сохранён; тесты не запускались.
+
 use openai_dive::v1::resources::chat::{ChatMessage, ChatMessageContent};
 use shai_core::agent::events::AgentEvent;
 use shai_core::tools::todo::TodoItem;
@@ -74,6 +110,7 @@ impl AgentState {
 #[async_trait::async_trait]
 impl super::handler::AgentHandler for AgentState {
     async fn handle_event(&mut self, event: &AgentEvent) {
+        // Обновляем локальную проекцию, не выполняем команды агента.
         match event {
             AgentEvent::ToolCallStarted { call, .. } => {
                 self.tool_tracker.start_tool(call.clone());
@@ -98,6 +135,7 @@ impl super::handler::AgentHandler for AgentState {
                     .add(*input_tokens, *output_tokens, *cached_tokens);
             }
             AgentEvent::TodoUpdated { todos } => {
+                // Полный snapshot заменяет предыдущий список.
                 self.todos = todos.clone();
             }
             AgentEvent::BrainResult {

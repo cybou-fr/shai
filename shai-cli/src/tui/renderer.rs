@@ -1,3 +1,34 @@
+//! # Урок 211. RenderManager: представление события и sticky scroll
+//!
+//! RenderManager владеет ConversationHistory и PrettyFormatter.
+//! new читает TuiConfig и создаёт formatter для Markdown skin.
+//! history_mut предоставляет &mut history, formatter — &formatter.
+//! set_markdown_theme меняет skin для последующего форматирования;
+//! уже сохранённые ANSI-строки истории не переформатируются.
+//! Это отделение данных отображения от событий ядра.
+//!
+//! AgentHandler получает &AgentEvent. Перед форматированием
+//! сохраняется stick = history.at_bottom(). format_event возвращает
+//! Option<String>, or_else вычисляет fallback только при None.
+//! Для Error fallback формирует цветную строку, для остальных None.
+//! Это не второй независимый вывод ошибки: при Some первого
+//! formatter fallback не вызывается.
+//! При Some текст добавляется в историю. Если пользователь был
+//! внизу, scroll_to_bottom удерживает показ последних строк.
+//! Если он прокрутил вверх, числовой scroll_offset сохраняется.
+//! Поскольку offset отсчитывается от конца, новые строки
+//! могут сдвинуть фактически видимое старое содержимое:
+//! сохранение числа не равнозначно закреплению конкретной строки.
+//! Ограничение истории и перенос строк влияют на этот эффект.
+//!
+//! Рендеринг синхронный внутри async handler, его стоимость
+//! зависит от объёма форматируемого события.
+//! История UI содержит уже обработанные строки, не полный trace.
+//! Тесты сравнивают темы, проверяют отсутствие дубля Error,
+//! at_bottom и сохранение offset. Они не проверяют реальные
+//! ячейки терминала при resize или длинном тексте.
+//! Код сохранён, отрисовка и тесты не запускались.
+
 use ratatui::layout::Rect;
 use shai_core::agent::events::AgentEvent;
 use shai_core::agent::output::PrettyFormatter;
@@ -42,6 +73,7 @@ impl RenderManager {
 #[async_trait::async_trait]
 impl AgentHandler for RenderManager {
     async fn handle_event(&mut self, event: &AgentEvent) {
+        // Запоминаем положение до добавления новых строк.
         let stick = self.history.at_bottom();
         let formatted = self.formatter.format_event(event).or_else(|| {
             // Fallback only if the formatter has no representation for the event
