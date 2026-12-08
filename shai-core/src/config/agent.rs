@@ -1,3 +1,103 @@
+//! # Урок 149. AgentConfig: параметры агента и значения по умолчанию
+//!
+//! AgentProviderConfig описывает провайдер, переменные, модель
+//! и стратегию tool calling. McpToolConfig объединяет транспорт,
+//! списки разрешённых/исключённых инструментов и required:
+//! последний флаг используется при построении агента.
+//! AgentTools содержит builtin, builtin_excluded, MCP-карту
+//! и настройки Bash. Это декларативная конфигурация, не сама
+//! система проверки полномочий. Реальное исполнение находится
+//! в agent/builder.rs и agent/actions/tools.rs.
+//!
+//! ## Serde и Default
+//!
+//! #[serde(default)] заполняет отсутствующее поле через Default;
+//! #[serde(default = "имя_функции")] использует указанный helper.
+//! Это не то же самое, что вызов Default для всей структуры.
+//! Например AgentTools::default() включает builtin=["*"],
+//! но десериализация объекта tools={} получает пустой Vec
+//! для builtin. Отсутствующий целиком tools вызывает Default.
+//! У CompactionConfig::default() max_cached_commands=50,
+//! но при десериализации compaction={} это поле получает 0
+//! через обычный usize::default(). Такие различия важны при
+//! частичных конфигурациях. null не всегда эквивалентен
+//! отсутствию поля; для Option он обычно означает None.
+//!
+//! AgentConfig требует name и description, остальные поля
+//! имеют defaults. max_tokens=4096, temperature=0.0.
+//! default_system_prompt возвращает маркер CODER_BASE_PROMPT,
+//! который обрабатывается при формировании промпта.
+//! default_llm_provider вызывает ShaiConfig::load, при ошибке
+//! использует глобальный Default. expect требует существования
+//! выбранного профиля; успешно загруженный пустой providers
+//! может вызвать panic. Десериализация профиля агента таким
+//! образом может выполнять файловое чтение через default helper.
+//! env_vars копируются вместе с возможными секретами.
+//!
+//! ## Compaction и Verification
+//!
+//! CompactionConfig по умолчанию включает сокращение результатов:
+//! 8000 байт текста на output, 85000 на trace, Some(100) вызовов
+//! инструментов за ход, 50 записей кэша команд и 100 чтений.
+//! Названия max_*_chars не меняют семантику String::len() —
+//! в реализации compacter это преимущественно байтовые оценки,
+//! не строгие лимиты токенов. Option<usize> различает конкретный
+//! предел и отсутствие значения. find_exclude_patterns содержит
+//! подстроки путей, а не полноценные glob-шаблоны.
+//! Эти параметры сами по себе не доказывают, что каждая ветка
+//! исполнения их учитывает. Например стратегии Function Calling
+//! могут пересоздавать запрос и терять параметры генерации.
+//!
+//! VerificationConfig по умолчанию выключен, timeout_secs=30.
+//! HashMap<String, Vec<String>> сопоставляет язык с программой
+//! и аргументами. cargo check и go build ./... проверяют проект;
+//! другие команды используют маркер {files} для отдельных файлов.
+//! Синтаксическая проверка Python через compile не запускает
+//! скомпилированный пользовательский модуль и не создаёт
+//! обычный pyc, но всё равно запускается процесс Python.
+//! tsc --noEmit с аргументом файла не равен проектной проверке
+//! с tsconfig. Команды могут требовать установленных программ,
+//! выполнять build scripts и иметь побочные эффекты.
+//! Пользовательские команды конфигурации требуют доверия.
+//! Верификация не является sandbox или доказательством безопасности.
+//!
+//! ## Сохранение и обнаружение профилей
+//!
+//! agents_dir выбирает XDG_CONFIG_HOME или home/.config,
+//! создаёт shai/agents и возвращает PathBuf.
+//! agent_config_path добавляет имя и суффикс .config.json;
+//! legacy использует .config. В отличие от SessionPersist,
+//! здесь нет проверки имени на допустимые компоненты пути.
+//! Если имя поступает из недоверенного источника, файловые
+//! операции требуют дополнительной проверки границ каталога.
+//! load сначала проверяет новый файл, затем legacy только
+//! при отсутствии нового. StripComments читает JSON с комментариями.
+//! save пишет форматированный JSON напрямую, без атомарной
+//! замены, отдельного chmod или шифрования.
+//! Файл может содержать значения ключей и MCP-токены.
+//!
+//! list_agents читает каталог, извлекает Unicode-имя файла,
+//! удаляет известный суффикс, сортирует и dedup удаляет
+//! соседние равные имена. Не проверяется, что запись —
+//! корректный файл конфигурации, а не каталог или ссылка.
+//! exists подавляет ошибки вычисления пути и использует оба
+//! варианта имени. delete удаляет первый найденный формат;
+//! если существуют оба, legacy может остаться доступным.
+//!
+//! ## Проверка инструментов
+//!
+//! is_builtin_tool_enabled использует буквальный contains
+//! и не учитывает "*" либо builtin_excluded.
+//! is_mcp_tool_enabled аналогично проверяет enabled_tools
+//! без wildcard и excluded_tools. get_all_enabled_mcp_tools
+//! собирает имена через values().flat_map().cloned().collect()
+//! без дедупликации, сортировки или применения исключений.
+//! Это ограниченные helpers, а не полный алгоритм builder.
+//! Тесты verification_default_tests проверяют наличие
+//! ожидаемых аргументов Python/TypeScript, но не запускают
+//! эти программы и не доказывают успешную компиляцию.
+//! В этом учебном проходе тесты не запускались.
+
 use super::config::ShaiConfig;
 use crate::tools::mcp::McpConfig;
 use crate::tools::BashToolConfig;
@@ -62,6 +162,7 @@ pub struct AgentConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Ограничения конфигурации; их фактическая семантика зависит от исполнителя.
 pub struct CompactionConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -70,6 +171,7 @@ pub struct CompactionConfig {
     #[serde(default = "default_max_tool_calls_per_turn")]
     pub max_tool_calls_per_turn: Option<usize>,
     #[serde(default)]
+    // serde(default) для usize даёт 0 при частичном JSON, не 50 из Default.
     pub max_cached_commands: usize,
     #[serde(default = "default_max_trace_chars")]
     pub max_trace_chars: usize,
@@ -211,6 +313,7 @@ fn default_max_trace_chars() -> usize {
     85000
 }
 
+// Default-helper может выполнять чтение глобального файла.
 fn default_llm_provider() -> AgentProviderConfig {
     let shai_config = ShaiConfig::load().unwrap_or_else(|e| {
         tracing::warn!("Failed to load config, using default: {}", e);
@@ -275,6 +378,7 @@ impl AgentConfig {
     /// Get the path for a specific agent config file
     pub fn agent_config_path(agent_name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let agents_dir = Self::agents_dir()?;
+        // Имя здесь не проходит отдельную проверку компонентов пути.
         Ok(agents_dir.join(format!("{}.config.json", agent_name)))
     }
 
@@ -310,6 +414,7 @@ impl AgentConfig {
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
         let config_path = Self::agent_config_path(&self.name)?;
         let content = serde_json::to_string_pretty(self)?;
+        // Прямая запись профиля, включая возможные секретные значения.
         std::fs::write(&config_path, content)?;
         Ok(())
     }
@@ -370,6 +475,7 @@ impl AgentConfig {
 
     /// Check if a builtin tool is enabled
     pub fn is_builtin_tool_enabled(&self, tool_name: &str) -> bool {
+        // Буквальное совпадение, не обработка wildcard и исключений.
         self.tools.builtin.contains(&tool_name.to_string())
     }
 

@@ -1,6 +1,129 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: OVH SAS
 
+//! # Урок 153. SessionPersist: сериализация, идентификаторы и атомарная замена
+//!
+//! SessionData — DTO сохранённой сессии: session_id, Option имени,
+//! created_at, updated_at и Vec<ChatMessage>.
+//! DateTime<Utc> хранит время с UTC, Serialize/Deserialize
+//! преобразуют структуру в JSON. Это история сообщений,
+//! а не снимок памяти всего агента. Здесь нет состояния
+//! активного процесса, списка прав или схемы версий файла.
+//! Debug и Clone работают с полной историей, включая
+//! потенциально конфиденциальный контекст.
+//!
+//! ## Имена сессий
+//!
+//! generate_session_name_from_trace использует iter().find_map:
+//! первое непустое текстовое User-сообщение даёт заголовок.
+//! trim убирает окружающие пробелы, lines().next() берёт строку.
+//! chars().count() и take(60) работают с Unicode scalar values,
+//! не байтами или графемами. Многоточие увеличивает результат
+//! до 61 char при усечении. Нетекстовые части пропускаются.
+//! Имя может содержать приватный текст пользовательского запроса.
+//!
+//! generate_session_name использует SystemTime, наносекунды
+//! после UNIX_EPOCH и приведение к u64. wrapping_mul выполняет
+//! умножение с определённым циклическим переполнением;
+//! остаток от деления на длину массива выбирает индекс.
+//! Несмотря на комментарий о RNG, это детерминированная
+//! функция от времени, а не криптографический генератор.
+//! Списки имеют повтор noble, возможны одинаковые имена.
+//! Имя — интерфейсная метка, не уникальный идентификатор.
+//!
+//! ## Проверка идентификатора и пути
+//!
+//! SessionPersist — unit-like struct без полей, методы статические.
+//! PersistError стирает конкретный тип ошибки через Box<dyn Error
+//! + Send + Sync>. validate_session_id требует непустой ASCII
+//! идентификатор длиной до 128 байт, содержащий только буквы,
+//! цифры, '-' и '_'. Поскольку символы ASCII, здесь байтовая
+//! длина совпадает с количеством char.
+//! Allowlist исключает разделители пути и точки, защищая
+//! от непосредственного выхода через имя файла.
+//! Ошибка InvalidInput не повторяет недоверенный ввод в тексте.
+//! session_file_path проверяет id, присоединяет суффикс .json
+//! и дополнительно вызывает Path::starts_with.
+//! Это лексическая проверка компонентов, не canonicalize:
+//! она не доказывает отсутствие symlink, подмены каталога
+//! или гонки между проверкой и файловой операцией.
+//! На Windows остаются вопросы зарезервированных имён
+//! и регистронезависимых коллизий. Идентификатор также
+//! не является механизмом авторизации доступа к чужой сессии.
+//!
+//! ## Конфигурация и запись
+//!
+//! is_enabled читает SHAI_SESSION_PERSIST_ENABLE; при отсутствии
+//! или ошибке чтения persistence включена по умолчанию.
+//! folder берёт SHAI_SESSION_PERSIST_FOLDER либо .shai/sessions
+//! относительно рабочего каталога. Путь может быть задан
+//! конфигурацией и не является гарантированно изолированным.
+//! При отключённом persistence save возвращает Ok без записи,
+//! даже не валидируя идентификатор.
+//! При включённом проверка пути выполняется до обработки trace.
+//! Пустой trace удаляет прежний файл, но ошибка удаления
+//! игнорируется. Ok в этой ветке не подтверждает удаление.
+//!
+//! Для непустой истории создаётся каталог. Если файл уже
+//! существует и успешно разбирается, сохраняются его created_at
+//! и name, обновляется updated_at. Ошибка чтения/JSON
+//! сбрасывает метаданные в новые даты и None, но не генерирует
+//! новое имя. Для нового файла берётся заголовок из trace
+//! или название на основе времени.
+//! trace передаётся по значению и перемещается в SessionData.
+//! serde_json::to_string_pretty создаёт полную строку JSON
+//! в памяти. Нет ограничения размера или числа сообщений.
+//!
+//! Временный файл получает имя из UUID в том же каталоге.
+//! fs::write записывает JSON, fs::rename заменяет целевой путь.
+//! Это типичный шаблон атомарной публикации файла в пределах
+//! подходящей файловой системы: читатель не должен видеть
+//! половину нового JSON при успешной атомарной замене.
+//! Однако атомарность rename не равна долговечности:
+//! нет sync_all для файла и каталога, блокировки писателей,
+//! проверки версии или очистки temp при ошибке rename.
+//! Одновременные записи одного id могут потерять изменения.
+//! Открытие временного файла не использует create_new.
+//! Отдельные ограниченные права доступа и шифрование отсутствуют.
+//! Все операции std::fs синхронные.
+//!
+//! ## Чтение, удаление и перечисление
+//!
+//! load_session при отключённой записи возвращает ошибку.
+//! После проверки id и exists читает весь файл и разбирает JSON.
+//! Внутренний session_id не сравнивается с запрошенным.
+//! Успешный разбор не проверяет достоверность trace или
+//! порядок всех сообщений. Загруженный контекст следует
+//! считать данными, а не новым разрешением на действия.
+//! delete_session возвращает (), при неправильном id просто
+//! завершает работу; ошибки удаления лишь логируются.
+//! Удаление файла не является гарантированным стиранием
+//! всех копий на диске, в бэкапах и логах.
+//!
+//! list_sessions читает все записи с расширением json,
+//! разбирает каждую полную историю и отбрасывает пустые trace.
+//! Ошибки чтения логируются, ошибки JSON молча пропускаются.
+//! Нет проверки имени файла против id DTO, ограничения
+//! размера, числа файлов или отдельного чтения метаданных.
+//! Чтение может следовать файловым ссылкам.
+//! sort_by_key с Reverse(updated_at) сортирует новые сессии
+//! раньше старых; это O(N log N) сравнений после загрузки.
+//! Объём памяти зависит от суммарного размера историй.
+//!
+//! ## Тесты
+//!
+//! Проверяются допустимые и недопустимые форматы id,
+//! save/load roundtrip и отказ от выхода за каталог, включая
+//! ветку пустого trace. TempDir очищает временные данные при Drop.
+//! Тест сохраняет прежние значения двух env и восстанавливает
+//! их в конце, но panic до cleanup может оставить окружение
+//! изменённым. Это глобальные настройки процесса.
+//! Проверка roundtrip утверждает id и длину trace, но не
+//! полное равенство всех данных. Не проверяются symlink,
+//! конкурентная запись, долговечность, большие файлы
+//! и восстановление после ошибки записи.
+//! В данном проходе тесты не запускались.
+
 use chrono::{DateTime, Utc};
 use openai_dive::v1::resources::chat::ChatMessage;
 use serde::{Deserialize, Serialize};
@@ -12,6 +135,7 @@ use uuid::Uuid;
 
 /// Session data stored on disk
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Храним историю и метаданные, но не весь runtime агента.
 pub struct SessionData {
     pub session_id: String,
     pub name: Option<String>,
@@ -35,6 +159,7 @@ const NOUNS: &[&str] = &[
 /// Derive a short title from the first user message in the trace.
 /// If the trace is empty or has no user text, falls back to a random name.
 fn generate_session_name_from_trace(trace: &[ChatMessage]) -> Option<String> {
+    // Ищем первый подходящий текст, пропуская остальные сообщения.
     let first_user_text = trace.iter().find_map(|msg| match msg {
         openai_dive::v1::resources::chat::ChatMessage::User { content, .. } => match content {
             openai_dive::v1::resources::chat::ChatMessageContent::Text(t)
@@ -57,6 +182,7 @@ fn generate_session_name_from_trace(trace: &[ChatMessage]) -> Option<String> {
             } else {
                 // Truncate to 60 chars and add ellipsis if needed
                 let max_len = 60;
+                // Считаем Unicode scalar values, а не UTF-8 байты.
                 if title.chars().count() > max_len {
                     let truncated: String = title.chars().take(max_len).collect();
                     Some(format!("{}…", truncated))
@@ -97,6 +223,7 @@ const MAX_SESSION_ID_LEN: usize = 128;
 /// arguments). Restricting them to `[A-Za-z0-9_-]` makes path traversal
 /// structurally impossible. Generated ids (UUIDs, `resp_<uuid>`) comply.
 fn validate_session_id(session_id: &str) -> Result<(), PersistError> {
+    // Allowlist для имени файла: исключаем разделители и точки.
     let valid = !session_id.is_empty()
         && session_id.len() <= MAX_SESSION_ID_LEN
         && session_id
@@ -133,6 +260,7 @@ impl SessionPersist {
         validate_session_id(session_id)?;
         let folder = Self::folder();
         let path = folder.join(format!("{}.json", session_id));
+        // Лексическая проверка пути не устраняет symlink и гонки.
         if !path.starts_with(&folder) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -151,6 +279,7 @@ impl SessionPersist {
 
         // Validate up-front so hostile ids never reach the filesystem,
         // including the empty-trace deletion branch below
+        // Валидируем id до ветки удаления пустой истории.
         let file_path = Self::session_file_path(session_id)?;
 
         // Don't keep empty trace files around — delete if one already exists
@@ -195,11 +324,14 @@ impl SessionPersist {
         };
 
         // Serialize to JSON
+        // Сериализуем всю историю, включая потенциально чувствительный текст.
         let json = serde_json::to_string_pretty(&session_data)?;
 
         // Atomic write: write to temp file, then rename
+        // Уникальное имя временного файла в том же каталоге.
         let temp_path = folder.join(format!("{}.tmp", Uuid::new_v4()));
         fs::write(&temp_path, json)?;
+        // Публикация через rename; без fsync это не гарантия долговечности.
         fs::rename(&temp_path, &file_path)?;
 
         debug!("Session saved to disk: {}", file_path.display());
@@ -288,6 +420,7 @@ impl SessionPersist {
             .collect();
 
         // Sort by updated_at descending (most recent first)
+        // Reverse меняет порядок сортировки на убывающий.
         sessions.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
         Ok(sessions)
     }

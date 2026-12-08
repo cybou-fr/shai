@@ -1,3 +1,76 @@
+//! # Урок 151. Tracing: события, spans, фильтры и ротация логов
+//!
+//! tracing разделяет Event (отдельное событие), Span (контекст
+//! операции во времени) и Subscriber (получатель событий).
+//! Layer добавляет фильтрацию/форматирование/вывод к registry.
+//! Это структурированная диагностика, а не история ChatMessage
+//! и не файловый журнал ошибок из shai-llm/src/logging.rs.
+//!
+//! ## Пользовательский форматтер
+//!
+//! ColoredFormatter — unit-like тип, реализующий FormatEvent<S,N>.
+//! where ограничивает S интерфейсом Subscriber и LookupSpan,
+//! N — FormatFields и 'static. for<'a> — higher-ranked bound:
+//! соответствующий trait должен работать для любого lifetime 'a.
+//! FmtContext предоставляет контекст форматирования, Writer<'_>
+//! заимствует место вывода, Event<'_> — данные события.
+//! fmt::Result позволяет распространять ошибки write! через ?.
+//!
+//! metadata.target() обозначает категорию/модуль события,
+//! metadata.level() — уровень ERROR/WARN/INFO/DEBUG/TRACE.
+//! Разные категории и уровни получают ANSI escape sequences.
+//! ESC и код SGR изменяют цвет терминала, ESC[0m сбрасывает его.
+//! UTC timestamp форматируется с миллисекундами.
+//! ctx.format_fields(writer.by_ref(), event) передаёт поля
+//! события стандартному форматтеру, не перемещая writer целиком.
+//! Здесь нет отдельного удаления чувствительных полей или
+//! санитизации всех управляющих символов в сообщениях.
+//! Цвет — представление, а не степень достоверности события.
+//!
+//! ## Конфигурация
+//!
+//! LoggingConfig содержит уровень, необязательный путь,
+//! флаги spans и JSON. Default задаёт off, None, false, false.
+//! from_env читает SHAI_LOG_LEVEL, SHAI_LOG_FILE,
+//! SHAI_LOG_SPANS, SHAI_LOG_JSON. Последние сравниваются с
+//! точной строкой "true" без lowercase.
+//! Методы level<S: Into<String>>, file_path<P: Into<PathBuf>>,
+//! with_spans и json_format принимают mut self и возвращают Self.
+//! Это consuming builder: передаём владение в цепочке,
+//! а Into позволяет передать различные совместимые типы.
+//! Отдельного build не требуется, init потребляет конфигурацию.
+//!
+//! ## Инициализация
+//!
+//! EnvFilter::from_default_env учитывает стандартное окружение
+//! tracing, затем добавляется глобальный warn и директивы
+//! конкретных целей SHAI с self.level.
+//! parse выводит тип директивы из add_directive и возвращает
+//! ошибку при неправильном синтаксисе. off для перечисленных
+//! целей не обязательно означает отсутствие всех логов:
+//! остальные цели могут оставаться на warn или под другими
+//! директивами. FmtSpan::NEW | FmtSpan::CLOSE объединяет
+//! флаги событий жизненного цикла spans; NONE отключает их.
+//!
+//! При Some(file_path) создаётся RollingFileAppender с DAILY,
+//! родительским каталогом и именем файла. Это ежедневная
+//! ротация, не автоматически ограниченный срок хранения.
+//! Явного retention, лимита размера и отдельной политики
+//! прав доступа здесь нет. Используется непосредственно
+//! file_appender, без отдельной очереди non_blocking.
+//! JSON-ветка использует .json(), текстовая отключает ANSI.
+//! При None вывод идёт через стандартный writer fmt layer;
+//! для текста используется ColoredFormatter и ANSI.
+//!
+//! try_init регистрирует глобальный subscriber.
+//! Несмотря на комментарий о безопасных повторных вызовах,
+//! повторная инициализация возвращает Err, а не успешный no-op.
+//! Это глобальное состояние процесса, а не логгер на агента.
+//! Логи могут содержать команды, данные файлов, параметры
+//! инструментов и ошибки API. Ротация не заменяет redaction,
+//! контроль доступа и политику хранения.
+//! Исходный формат и логика сохранены.
+
 use chrono;
 use std::fmt;
 use std::path::PathBuf;
@@ -15,6 +88,7 @@ use tracing_subscriber::{
 /// Custom formatter that colors different event types
 struct ColoredFormatter;
 
+// Generic-форматтер с ограничениями на subscriber и поля события.
 impl<S, N> FormatEvent<S, N> for ColoredFormatter
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
@@ -26,6 +100,7 @@ where
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
+        // Target и level — разные категории метаданных.
         let metadata = event.metadata();
 
         // Target colors (different from log level colors)
@@ -63,6 +138,7 @@ where
         write!(writer, "{}{:5}\x1b[0m ", level_color, metadata.level())?;
         write!(writer, "{}[{}]\x1b[0m ", target_color, metadata.target())?;
         write!(writer, "{}", message_color)?;
+        // Переиспользуем writer через изменяемое заимствование.
         ctx.format_fields(writer.by_ref(), event)?;
         writeln!(writer, "\x1b[0m")?;
 
@@ -136,6 +212,7 @@ impl LoggingConfig {
     /// Initialize the global tracing subscriber (safe for multiple calls)
     pub fn init(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // Set default level for all modules, then override specific shai modules
+        // Общие и целевые директивы фильтра применяются совместно.
         let filter = EnvFilter::from_default_env()
             .add_directive("warn".parse()?)
             .add_directive(format!("shai_core={}", self.level).parse()?)
@@ -149,6 +226,7 @@ impl LoggingConfig {
             .add_directive(format!("agent::loop={}", self.level).parse()?)
             .add_directive(format!("misc={}", self.level).parse()?);
 
+        // Флаги создания и закрытия spans объединяются оператором OR.
         let span_events = if self.include_spans {
             FmtSpan::NEW | FmtSpan::CLOSE
         } else {
@@ -157,6 +235,7 @@ impl LoggingConfig {
 
         match self.file_path {
             Some(path) => {
+                // Ежедневная ротация без отдельного retention в этом коде.
                 let file_appender = RollingFileAppender::new(
                     Rotation::DAILY,
                     path.parent().unwrap_or_else(|| std::path::Path::new(".")),

@@ -1,3 +1,87 @@
+//! # Урок 150. TuiConfig: битовые маски, горячие клавиши и миграция
+//!
+//! KeyCode — enum допустимых клавиш, включая Char(char).
+//! char в Rust представляет Unicode scalar value, не байт.
+//! Copy позволяет копировать небольшие значения без clone,
+//! PartialEq/Eq дают сравнение. Это собственное подмножество
+//! клавиш, не прямой импорт всех событий crossterm.
+//!
+//! ## Битовые флаги
+//!
+//! KeyModifiers(u8) — tuple struct с приватным полем.
+//! NONE=0, SHIFT=1<<0 (0001), CONTROL=1<<1 (0010),
+//! ALT=1<<2 (0100), SUPER=1<<3 (1000).
+//! Сдвиг выделяет независимый бит для каждой клавиши.
+//! Оператор | объединяет маски: CONTROL | SHIFT = 0011.
+//! BitOr реализует этот оператор для пользовательского типа;
+//! associated type Output задаёт тип результата.
+//! contains вычисляет self.0 & other.0 == other.0:
+//! все запрошенные биты должны присутствовать. Для NONE
+//! это всегда true, поэтому проверка пустоты — is_empty().
+//! Флаги не являются взаимоисключающими вариантами enum.
+//!
+//! ## Строковое представление
+//!
+//! KeyBinding содержит code и modifiers.
+//! Display формирует части в порядке ctrl, super, shift, alt.
+//! Для Char используется format с плюсом между списком и c.
+//! При отсутствии модификаторов результатом будет "+x",
+//! а не просто "x". Parser пропускает пустой токен, поэтому
+//! обычный roundtrip всё равно работает.
+//! Serialize реализован вручную: serializer.serialize_str
+//! записывает строку, а не объект с двумя полями.
+//! Deserialize<'de> получает String и вызывает parse_binding,
+//! map_err адаптирует String к ошибке конкретного десериализатора.
+//! Lifetime 'de относится к данным десериализации; возвращаемый
+//! KeyBinding не хранит заимствований из входного JSON.
+//!
+//! parse_binding приводит всю строку к lowercase, split('+')
+//! разбивает её на части, match распознаёт псевдонимы.
+//! Повторные модификаторы просто объединяют одинаковые биты.
+//! Пустые части игнорируются; второй немодификатор — ошибка.
+//! split даже для пустой строки даёт один элемент, поэтому
+//! проверка parts.is_empty() не обнаруживает пустой ввод:
+//! его отклоняет последующая проверка отсутствующего key_part.
+//! Пробелы вокруг токенов не обрезаются.
+//! Символ '+' нельзя выразить обычным разделителем этого parser.
+//! Unicode lowercase может менять число scalar values.
+//! Если имя не входит в известные клавиши, допускается ровно
+//! один char. KeyCode::Space и Char(' ') не обязаны быть равны.
+//!
+//! ## Настройки и миграция
+//!
+//! ShortcutsConfig содержит 12 сочетаний, каждому назначена
+//! функция default. Escape используется для cancel_task и
+//! clear_input; контекстное разрешение конфликта находится
+//! в обработчиках TUI, не в этой структуре.
+//! ThemePreference — enum Dark/Light с serde lowercase и Dark
+//! как #[default]. TuiConfig содержит shortcuts, theme,
+//! необязательный markdown_skin. Метод markdown_skin()
+//! возвращает явный skin либо текущую тему конфигурации.
+//!
+//! config_path создаёт каталог shai под XDG_CONFIG_HOME или
+//! home/.config. load при невозможности вычислить путь
+//! возвращает env/default. Если файла нет, читает legacy env;
+//! при хотя бы одной распознанной настройке пробует сохранить
+//! JSON для миграции. Ошибки сериализации/записи подавляются,
+//! поэтому миграция не гарантированно одноразовая.
+//! Если файл существует, он имеет приоритет; ошибка чтения
+//! даёт env/default, а ошибка JSON — Default целиком.
+//! Одна неверная клавиша может сбросить всю конфигурацию
+//! без явного сообщения пользователю.
+//! from_env_or_default поддерживает только перечисленные
+//! пять старых переменных клавиш и SHAI_TUI_THEME;
+//! не все 12 shortcuts имеют env-override. Неизвестная тема
+//! считается найденной настройкой, но даёт Dark.
+//! Неверные сочетания env игнорируются.
+//!
+//! Тесты проверяют parser, маски, Display/Serde roundtrip,
+//! темы и миграцию в TempDir. Последний тест меняет глобальное
+//! окружение, восстанавливает XDG_CONFIG_HOME, но удаляет
+//! legacy-переменные вместо восстановления их старых значений.
+//! При panic cleanup не гарантирован. Это потенциальная
+//! проблема изоляции тестов. Тесты не запускались.
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +108,7 @@ pub enum KeyCode {
 
 /// Keyboard modifier flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Tuple struct: каждый бит кодирует отдельный модификатор.
 pub struct KeyModifiers(u8);
 
 impl KeyModifiers {
@@ -34,6 +119,7 @@ impl KeyModifiers {
     pub const SUPER: Self = Self(1 << 3);
 
     pub fn contains(self, other: Self) -> bool {
+        // Проверяем наличие всех битов запрошенной маски.
         self.0 & other.0 == other.0
     }
 
@@ -45,6 +131,7 @@ impl KeyModifiers {
 impl std::ops::BitOr for KeyModifiers {
     type Output = Self;
     fn bitor(self, rhs: Self) -> Self {
+        // Побитовое OR объединяет флаги.
         Self(self.0 | rhs.0)
     }
 }
@@ -104,6 +191,7 @@ impl Serialize for KeyBinding {
     where
         S: serde::Serializer,
     {
+        // Сериализуем сочетание как компактную строку.
         serializer.serialize_str(&self.to_string())
     }
 }
@@ -120,6 +208,7 @@ impl<'de> Deserialize<'de> for KeyBinding {
 
 fn parse_binding(s: &str) -> Result<KeyBinding, String> {
     let s_lower = s.to_lowercase();
+    // Разделитель плюс; пустые токены далее игнорируются.
     let parts: Vec<&str> = s_lower.split('+').collect();
     if parts.is_empty() {
         return Err("empty key binding".to_string());
@@ -278,6 +367,7 @@ impl TuiConfig {
         };
 
         if !path.exists() {
+            // Мигрируем legacy-настройки только при отсутствии файла.
             let (config, from_env) = Self::from_env_or_default();
             if from_env {
                 // One-time migration: persist the env-derived config so the
@@ -296,6 +386,7 @@ impl TuiConfig {
         };
 
         let stripped = json_comments::StripComments::new(&content[..]);
+        // Ошибка разбора сбрасывает весь TUI config в Default.
         serde_json::from_reader(stripped).unwrap_or_default()
     }
 

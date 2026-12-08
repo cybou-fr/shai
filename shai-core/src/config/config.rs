@@ -1,3 +1,95 @@
+//! # Урок 148. ShaiConfig: глобальная конфигурация и выбор провайдера
+//!
+//! ProviderConfig хранит имя провайдера, карту env_vars,
+//! model и ToolCallMethod. HashMap<String, String> связывает
+//! имя настройки с владеющим значением. Это могут быть ключи
+//! и токены: derive Debug/Serialize не скрывает секреты.
+//! ShaiConfig содержит Vec профилей, индекс выбранного профиля
+//! и HashMap конфигураций MCP. serde(default) для карты
+//! позволяет читать старые файлы без поля mcp_configs.
+//! Это совместимость схемы, не проверка доверия к содержимому.
+//!
+//! ## Получение и изменение конфигурации
+//!
+//! pull_from_url принимает типизированный reqwest::Url, делает
+//! GET, читает полное тело и разбирает JSON. Здесь нет явной
+//! проверки HTTP status, лимита тела, подписи конфигурации или
+//! списка доверенных адресов. Успешная десериализация не означает
+//! разрешение на использование указанных endpoint и MCP-серверов.
+//! Метод возвращает объект, не сохраняет его автоматически и
+//! не вызывает validate_provider, в отличие от load.
+//!
+//! add_provider перемещает аргументы в новую структуру, задаёт
+//! FunctionCall как стратегию и push добавляет её в Vec.
+//! len()-1 возвращает индекс последнего элемента.
+//! is_duplicate_config использует iter().any с ранним выходом:
+//! сравнивает имя, всю карту настроек и model, но не tool_method.
+//! get/get_mut безопасно возвращают Option ссылки на выбранный
+//! элемент, а set_selected_provider проверяет границы явно.
+//! Result<(), String> здесь отделяет успех от ошибки индекса.
+//!
+//! ## Файловые пути и приоритеты
+//!
+//! config_path сначала читает XDG_CONFIG_HOME, при ошибке
+//! использует home_dir/.config, затем создаёт каталог shai.
+//! Даже вычисление пути имеет файловый побочный эффект.
+//! Это общая логика Unix-подобного расположения, не отдельное
+//! использование Windows AppData.
+//! load ищет auth.config.json; только при его отсутствии
+//! проверяет auth.config. Ошибка чтения или JSON нового файла
+//! не вызывает fallback к legacy. StripComments оборачивает
+//! срез байтов в reader, из которого serde_json читает данные.
+//! Это расширение формата чтения, не полноценный JSON5 parser.
+//! validate_provider сбрасывает некорректный индекс в 0.
+//! При пустом Vec индекс всё равно не обозначает реальный профиль.
+//! Не выполняется проверка модели, endpoint или секретов.
+//!
+//! save сериализует объект в форматированный JSON и fs::write
+//! сохраняет его напрямую: нет временного файла и атомарной
+//! замены. На Unix после записи выставляется 0o600 — владелец
+//! может читать и писать, остальные не получают обычных прав.
+//! Но файл уже был создан/записан до chmod; начальные права
+//! зависят от umask и прежнего состояния файла. На других ОС
+//! этот блок не компилируется. Шифрования и redaction нет.
+//! exists проверяет только новый файл, поэтому load_or_default
+//! может не выдать предупреждение о повреждённом legacy-файле.
+//! При ошибке load_or_default возвращает Default и Option warning.
+//!
+//! ## Окружение и создание клиента
+//!
+//! set_env_vars изменяет глобальное окружение процесса:
+//! копирует все пары выбранного профиля, устанавливает SHAI_MODEL
+//! и SHAI_PROVIDER. Это не локальные параметры отдельной задачи.
+//! Старые переменные, отсутствующие в новом профиле, не удаляются;
+//! дочерние процессы могут наследовать настройки и секреты.
+//! Некорректные имена/значения env тоже требуют валидации.
+//! get_llm загружает конфигурацию либо default, устанавливает env,
+//! создаёт LlmClient через выбранный профиль и возвращает (llm, model).
+//! create_provider предпочитает значения карты перед окружением,
+//! а default_model фасада сначала читает SHAI_MODEL.
+//! Это конкретная цепочка приоритетов, а не слияние всех файлов.
+//! Если выбранного профиля нет, возвращается ошибка.
+//!
+//! Default задаёт OVHcloud, имя Qwen3-32B и URL из исходника.
+//! Это историческая настройка программы, не подтверждение
+//! доступности, бесплатности или актуальности внешнего сервиса.
+//!
+//! ## Управление коллекциями
+//!
+//! remove_provider запрещает удалить последний профиль,
+//! проверяет индекс, затем Vec::remove сдвигает элементы.
+//! Если выбранный индекс вышел за пределы, выбирается последний;
+//! если он был правее удалённого, уменьшается на единицу.
+//! При удалении выбранного элемента возможен выбор его соседа.
+//! list_providers возвращает индексы и заимствованные &str;
+//! find_providers_by_type использует enumerate и filter_map.
+//! HashMap::insert возвращает прежнее значение при замене,
+//! remove — удалённый объект, get — ссылку.
+//! list_mcp_configs форматирует Stdio/Http/Sse; порядок HashMap
+//! не гарантирован, URL и команда могут содержать чувствительные
+//! данные. Наличие auth означает Some, не проверенную авторизацию.
+//! Исходная логика сохранена, сетевые операции не выполнялись.
+
 use crate::tools::mcp::McpConfig;
 use json_comments::StripComments;
 use reqwest::Url;
@@ -9,6 +101,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Значения env_vars могут включать секреты; Debug/Serde их не скрывают.
 pub struct ProviderConfig {
     pub provider: String,
     pub env_vars: std::collections::HashMap<String, String>,
@@ -26,6 +119,7 @@ pub struct ShaiConfig {
 
 impl ShaiConfig {
     pub async fn pull_from_url(url: Url) -> Result<Self, Box<dyn std::error::Error>> {
+        // Загружаем внешний JSON; доверие к его содержимому отдельно не проверяется.
         let response = reqwest::get(url).await?;
         let config_json = response.text().await?;
         let config: ShaiConfig = serde_json::from_str(&config_json)?;
@@ -63,6 +157,7 @@ impl ShaiConfig {
     }
 
     pub fn get_selected_provider(&self) -> Option<&ProviderConfig> {
+        // Безопасный доступ по индексу возвращает Option.
         self.providers.get(self.selected_provider)
     }
 
@@ -121,6 +216,7 @@ impl ShaiConfig {
             return Ok(config);
         }
 
+        // Legacy читается только при отсутствии нового файла.
         let legacy_path = Self::legacy_config_path()?;
         if legacy_path.exists() {
             let content_bytes = fs::read(legacy_path)?;
@@ -142,6 +238,7 @@ impl ShaiConfig {
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
         let config_path = Self::config_path()?;
         let content = serde_json::to_string_pretty(self)?;
+        // Прямая запись; Unix-права выставляются уже после неё.
         fs::write(&config_path, content)?;
 
         // Set file permissions to 600 (user read/write only) on Unix systems
@@ -179,6 +276,7 @@ impl ShaiConfig {
     /// Set environment variables from the currently selected provider
     pub fn set_env_vars(&self) {
         if let Some(provider_config) = self.get_selected_provider() {
+            // Изменяем окружение всего процесса, а не одного клиента.
             for (name, value) in &provider_config.env_vars {
                 std::env::set_var(name, value);
             }
@@ -202,6 +300,7 @@ impl ShaiConfig {
             return Err("Cannot remove the last provider".to_string());
         }
 
+        // Удаление сдвигает все последующие индексы Vec.
         let removed = self.providers.remove(index);
 
         // Adjust selected_provider if needed

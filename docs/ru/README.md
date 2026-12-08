@@ -239,6 +239,19 @@ limitations under the License.
 
 Практика: проследить перемещения String и Vec между двумя запросами, разобрать Stream<Item = Result<...>>, сравнить текстовые delta с частями JSON-аргументов. Объяснить, почему фрагменты tool calls нужно объединять по индексам и проверять до исполнения. Сопоставить учебный mock погоды с реальным исполнительным циклом и различать успешное завершение main и полный ответ модели. Все 34 Rust-файла и Cargo.toml библиотеки shai-llm прошли первый учебный проход. Исходный код и тестовые данные сохранены. Сборка, тесты и обращения к LLM не выполнялись.
 
+## Часть XIX. Конфигурация, диагностика и сохранение сессий
+
+146. [Cargo.toml: зависимости ядра и целевые платформы](../../shai-core/Cargo.toml).
+147. [Три уровня конфигурации](../../shai-core/src/config/mod.rs).
+148. [ShaiConfig: профили провайдеров и окружение](../../shai-core/src/config/config.rs).
+149. [AgentConfig: defaults, инструменты и проверки](../../shai-core/src/config/agent.rs).
+150. [TuiConfig: битовые маски и миграция](../../shai-core/src/config/tui.rs).
+151. [Tracing: события, spans и ротация](../../shai-core/src/logging.rs).
+152. [Session: структура файлового хранилища](../../shai-core/src/session/mod.rs).
+153. [SessionPersist: JSON, валидация путей и запись](../../shai-core/src/session/persist.rs).
+
+Практика: сравнить отсутствующий объект и пустой объект JSON при serde(default), проследить приоритет нового и legacy-файла, вычислить битовую маску сочетания клавиш. Различать trace, tracing events и логи ошибок LLM. Проследить save/load сессии, объяснить разницу между лексической проверкой пути, авторизацией, атомарностью rename и долговечностью данных. Проверить область действия TOML-таблицы целевых зависимостей. Исходная логика, лицензии и настройки сохранены. Сборка и тесты не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -254,7 +267,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 143. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 150. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -308,7 +321,7 @@ limitations under the License.
 - [ ] [`shai-cli/src/tui/tool_tracker.rs`](../../shai-cli/src/tui/tool_tracker.rs)
 - [ ] [`shai-cli/src/tui/ui_state.rs`](../../shai-cli/src/tui/ui_state.rs)
 - [ ] [`shai-cli/src/tui/viewer.rs`](../../shai-cli/src/tui/viewer.rs)
-- [ ] [`shai-core/Cargo.toml`](../../shai-core/Cargo.toml)
+- [x] [`shai-core/Cargo.toml`](../../shai-core/Cargo.toml)
 - [ ] [`shai-core/examples/benchmark_runner.rs`](../../shai-core/examples/benchmark_runner.rs)
 - [ ] [`shai-core/examples/measurement_harness.rs`](../../shai-core/examples/measurement_harness.rs)
 - [ ] [`shai-core/examples/oauth_test.rs`](../../shai-core/examples/oauth_test.rs)
@@ -335,12 +348,12 @@ limitations under the License.
 - [x] [`shai-core/src/agent/states/states.rs`](../../shai-core/src/agent/states/states.rs)
 - [x] [`shai-core/src/agent/states/terminal.rs`](../../shai-core/src/agent/states/terminal.rs)
 - [ ] [`shai-core/src/agent/tests.rs`](../../shai-core/src/agent/tests.rs)
-- [ ] [`shai-core/src/config/agent.rs`](../../shai-core/src/config/agent.rs)
-- [ ] [`shai-core/src/config/config.rs`](../../shai-core/src/config/config.rs)
-- [ ] [`shai-core/src/config/mod.rs`](../../shai-core/src/config/mod.rs)
-- [ ] [`shai-core/src/config/tui.rs`](../../shai-core/src/config/tui.rs)
+- [x] [`shai-core/src/config/agent.rs`](../../shai-core/src/config/agent.rs)
+- [x] [`shai-core/src/config/config.rs`](../../shai-core/src/config/config.rs)
+- [x] [`shai-core/src/config/mod.rs`](../../shai-core/src/config/mod.rs)
+- [x] [`shai-core/src/config/tui.rs`](../../shai-core/src/config/tui.rs)
 - [x] [`shai-core/src/lib.rs`](../../shai-core/src/lib.rs)
-- [ ] [`shai-core/src/logging.rs`](../../shai-core/src/logging.rs)
+- [x] [`shai-core/src/logging.rs`](../../shai-core/src/logging.rs)
 - [x] [`shai-core/src/runners/clifixer/fix.rs`](../../shai-core/src/runners/clifixer/fix.rs)
 - [x] [`shai-core/src/runners/clifixer/mod.rs`](../../shai-core/src/runners/clifixer/mod.rs)
 - [x] [`shai-core/src/runners/clifixer/prompt.rs`](../../shai-core/src/runners/clifixer/prompt.rs)
@@ -364,8 +377,8 @@ limitations under the License.
 - [x] [`shai-core/src/runners/searcher/prompt.rs`](../../shai-core/src/runners/searcher/prompt.rs)
 - [x] [`shai-core/src/runners/searcher/searcher.rs`](../../shai-core/src/runners/searcher/searcher.rs)
 - [x] [`shai-core/src/runners/searcher/tests.rs`](../../shai-core/src/runners/searcher/tests.rs)
-- [ ] [`shai-core/src/session/mod.rs`](../../shai-core/src/session/mod.rs)
-- [ ] [`shai-core/src/session/persist.rs`](../../shai-core/src/session/persist.rs)
+- [x] [`shai-core/src/session/mod.rs`](../../shai-core/src/session/mod.rs)
+- [x] [`shai-core/src/session/persist.rs`](../../shai-core/src/session/persist.rs)
 - [x] [`shai-core/src/tools/bash/bash.rs`](../../shai-core/src/tools/bash/bash.rs)
 - [x] [`shai-core/src/tools/bash/mod.rs`](../../shai-core/src/tools/bash/mod.rs)
 - [x] [`shai-core/src/tools/bash/structs.rs`](../../shai-core/src/tools/bash/structs.rs)
