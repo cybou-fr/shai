@@ -352,6 +352,17 @@ limitations under the License.
 
 Практика: проследить KeyEvent -> UserAction -> AgentController, объяснить отложенный Enter, приоритет модальных окон и циклическую навигацию. Сравнить байтовые индексы rfind/len с Unicode char и шириной терминальных ячеек. Разобрать macro_rules! для getters и два enum клавиш. Проверить согласованность Plan/Manual/Auto, идентификаторов разрешений и восстановления сессий; различать уведомление UI и подтверждённое состояние ядра. Исходная логика сохранена. Сборка, TUI и тесты не запускались.
 
+## Часть XXVII. Визуальные компоненты Ratatui и окна выбора
+
+219. [Theme: RGB, ANSI и интерполяция](../../shai-cli/src/tui/theme.rs).
+220. [StatusBar: метрики, throttle и компоновка](../../shai-cli/src/tui/statusbar.rs).
+221. [Viewer: переносы строк и прокрутка](../../shai-cli/src/tui/viewer.rs).
+222. [AgentPicker: профили и видимое окно](../../shai-cli/src/tui/agent_picker.rs).
+223. [SessionPicker: snapshot и идентификаторы](../../shai-cli/src/tui/session_picker.rs).
+224. [PromptPicker: множественный выбор и ListState](../../shai-cli/src/tui/prompt_picker.rs).
+
+Практика: вычислить индекс RGB в ANSI-кубе 6×6×6, объяснить интерполяцию и отличие char от ширины ячейки. Рассчитать spacer status bar, границы логической и экранной прокрутки. Проследить выбранный индекс и offset видимого окна, сравнить стабильное имя агента с индексом snapshot сессий. Разобрать множественный выбор prompts и жизненный цикл ListState. Исходная логика и лицензионные заголовки сохранены. Сборка, TUI и тесты не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -367,7 +378,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 213. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 219. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -388,7 +399,7 @@ limitations under the License.
 - [x] [`shai-cli/src/shell/rc.rs`](../../shai-cli/src/shell/rc.rs)
 - [x] [`shai-cli/src/shell/terminal.rs`](../../shai-cli/src/shell/terminal.rs)
 - [x] [`shai-cli/src/tui/agent_meta.rs`](../../shai-cli/src/tui/agent_meta.rs)
-- [ ] [`shai-cli/src/tui/agent_picker.rs`](../../shai-cli/src/tui/agent_picker.rs)
+- [x] [`shai-cli/src/tui/agent_picker.rs`](../../shai-cli/src/tui/agent_picker.rs)
 - [x] [`shai-cli/src/tui/agent_state.rs`](../../shai-cli/src/tui/agent_state.rs)
 - [x] [`shai-cli/src/tui/app.rs`](../../shai-cli/src/tui/app.rs)
 - [ ] [`shai-cli/src/tui/auth/auth.rs`](../../shai-cli/src/tui/auth/auth.rs)
@@ -409,18 +420,18 @@ limitations under the License.
 - [ ] [`shai-cli/src/tui/perm.rs`](../../shai-cli/src/tui/perm.rs)
 - [ ] [`shai-cli/src/tui/perm_alt_screen.rs`](../../shai-cli/src/tui/perm_alt_screen.rs)
 - [x] [`shai-cli/src/tui/perm_manager.rs`](../../shai-cli/src/tui/perm_manager.rs)
-- [ ] [`shai-cli/src/tui/prompt_picker.rs`](../../shai-cli/src/tui/prompt_picker.rs)
+- [x] [`shai-cli/src/tui/prompt_picker.rs`](../../shai-cli/src/tui/prompt_picker.rs)
 - [x] [`shai-cli/src/tui/renderer.rs`](../../shai-cli/src/tui/renderer.rs)
 - [x] [`shai-cli/src/tui/session_manager.rs`](../../shai-cli/src/tui/session_manager.rs)
-- [ ] [`shai-cli/src/tui/session_picker.rs`](../../shai-cli/src/tui/session_picker.rs)
+- [x] [`shai-cli/src/tui/session_picker.rs`](../../shai-cli/src/tui/session_picker.rs)
 - [x] [`shai-cli/src/tui/shortcuts.rs`](../../shai-cli/src/tui/shortcuts.rs)
-- [ ] [`shai-cli/src/tui/statusbar.rs`](../../shai-cli/src/tui/statusbar.rs)
+- [x] [`shai-cli/src/tui/statusbar.rs`](../../shai-cli/src/tui/statusbar.rs)
 - [x] [`shai-cli/src/tui/suggestion.rs`](../../shai-cli/src/tui/suggestion.rs)
-- [ ] [`shai-cli/src/tui/theme.rs`](../../shai-cli/src/tui/theme.rs)
+- [x] [`shai-cli/src/tui/theme.rs`](../../shai-cli/src/tui/theme.rs)
 - [x] [`shai-cli/src/tui/token_counter.rs`](../../shai-cli/src/tui/token_counter.rs)
 - [x] [`shai-cli/src/tui/tool_tracker.rs`](../../shai-cli/src/tui/tool_tracker.rs)
 - [x] [`shai-cli/src/tui/ui_state.rs`](../../shai-cli/src/tui/ui_state.rs)
-- [ ] [`shai-cli/src/tui/viewer.rs`](../../shai-cli/src/tui/viewer.rs)
+- [x] [`shai-cli/src/tui/viewer.rs`](../../shai-cli/src/tui/viewer.rs)
 - [x] [`shai-core/Cargo.toml`](../../shai-core/Cargo.toml)
 - [x] [`shai-core/examples/benchmark_runner.rs`](../../shai-core/examples/benchmark_runner.rs)
 - [x] [`shai-core/examples/measurement_harness.rs`](../../shai-core/examples/measurement_harness.rs)

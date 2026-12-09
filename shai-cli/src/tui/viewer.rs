@@ -1,3 +1,71 @@
+//! # Урок 221. AlternateScreenViewer: просмотр результата и прокрутка
+//!
+//! Viewer владеет content: String, необязательным путём и offset.
+//! new принимает их по значению, поэтому отдельная копия владельцу
+//! не нужна. Option пути помогает выбрать подсветку и заголовок.
+//! Путь используется как контекст highlight_content, а не для
+//! чтения файла. Показанный текст — переданный snapshot,
+//! не гарантия актуального содержимого на диске.
+//! run делегирует generic run_alternate_screen(self).await.
+//! Modal::Output=() означает завершение без полезного результата.
+//! Some(()) закрывает окно, None продолжает цикл.
+//!
+//! ## Рендеринг
+//!
+//! render принимает Rect, но игнорирует _area и использует
+//! frame.area(): viewer занимает полный кадр.
+//! При Some(path) highlight_content анализирует текст с выбранной
+//! грамматикой; при None клонируется String.
+//! На каждом кадре выполняются подсветка/копирование и разбор
+//! ANSI через IntoText. Кэширования нет, стоимость зависит
+//! от полного объёма content даже при маленьком viewport.
+//! При ошибке parsing unwrap_or_else создаёт Text со стилем White.
+//! Тема App сюда не передаётся, цвета рамки и fallback фиксированы.
+//! Это может ухудшить читаемость на светлом фоне.
+//!
+//! Borders::TOP | Borders::BOTTOM объединяет два битовых флага.
+//! Без боковых рамок и горизонтальных отступов пользователю
+//! проще выделять строки терминала. Это не программный clipboard:
+//! выделение зависит от терминала и режима mouse capture.
+//! Block::inner рассчитывает область после рамки и Padding.
+//! visible_height — число доступных терминальных рядов.
+//!
+//! ## Единицы прокрутки
+//!
+//! total_lines = text.lines.len() — логические строки.
+//! max_offset = total_lines.saturating_sub(visible_height).
+//! clamped_offset ограничивает локальное значение, но не записывает
+//! его обратно в self.scroll_offset. Многократный Down за нижней
+//! границей накапливает скрытое смещение; затем Up может долго
+//! не менять видимый экран. Resize также меняет предел без
+//! нормализации сохранённого состояния.
+//! checked_mul(100) и checked_div(max_offset) возвращают Option,
+//! поэтому деление на ноль и переполнение не вызывают panic.
+//! None скрывает процент. Процент — доля логических строк,
+//! а не доля байтов или фактических перенесённых рядов.
+//! Paragraph::wrap(Wrap { trim:false }) переносит длинный текст,
+//! но max_offset не учитывает эти переносы. При одной длинной
+//! строке viewer может считать прокрутку ненужной, хотя она
+//! занимает много рядов. End устанавливает число исходных
+//! логических строк, поэтому конец длинного текста может
+//! оказаться недоступным. cast as u16 не проверяет диапазон:
+//! очень большой scrollback может дать циклическое сужение.
+//!
+//! ## Навигация и cleanup
+//!
+//! Up/Down меняют offset на один, PageUp/PageDown — на 20,
+//! независимо от видимой высоты. saturating_sub/add защищают
+//! границы usize. Home=0, End берёт content.lines().count().
+//! Esc, q и Ctrl+C возвращают Some(()); прочие клавиши None.
+//! Фильтрация KeyEventKind выполняется общим Modal runner.
+//! Drop дополнительно выполняет LeaveAlternateScreen,
+//! хотя run_alternate_screen уже делает это при нормальном
+//! завершении. Двойной cleanup и Drop объекта, который ещё
+//! не открывал экран, требуют согласования владельца ресурса.
+//! Ошибки LeaveAlternateScreen подавляются.
+//! Нет тестов scroll, resize, Unicode, темы или cleanup.
+//! Исходная логика сохранена, viewer не запускался.
+
 use ansi_to_tui::IntoText;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -58,6 +126,7 @@ impl AlternateScreenViewer {
                 Style::default().fg(Color::White),
             )
         });
+        // Логические строки; Paragraph ниже дополнительно переносит текст.
         let total_lines = text.lines.len();
 
         // Lay out the frame first so we know the visible height, then build the
@@ -73,6 +142,7 @@ impl AlternateScreenViewer {
         let inner = block.inner(area);
         let visible_height = inner.height as usize;
 
+        // Ограничение только локального offset, self.scroll_offset не меняется.
         let clamped_offset = if total_lines > visible_height {
             self.scroll_offset
                 .min(total_lines.saturating_sub(visible_height))
@@ -101,6 +171,7 @@ impl AlternateScreenViewer {
 
         let paragraph = Paragraph::new(text)
             .wrap(Wrap { trim: false })
+            // Сужение usize до u16 без проверки диапазона.
             .scroll((clamped_offset as u16, 0));
         frame.render_widget(paragraph, inner);
     }
