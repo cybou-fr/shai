@@ -376,6 +376,13 @@ limitations under the License.
 
 Практика: различить Allow, AllowAlways и Deny; проследить Cell и геометрию горизонтальной прокрутки. Нарисовать AuthState и переходы Back/Next/Done, объяснить mem::replace, JoinHandle и две ошибки Result. Проверить Shift+Tab при нулевом индексе, различие маскирования и хранения секрета, безопасное представление URL и несогласованность env/save. Все 227 Rust-файлов исходного снимка прошли первый учебный проход. Сборка, тесты, TUI и внешние API не запускались.
 
+## Часть XXIX. Процедурные макросы и установка
+
+233. [Cargo.toml: компиляция процедурных макросов](../../shai-macros/Cargo.toml).
+234. [install.sh: установка бинарника и доверие supply chain](../../install.sh).
+
+Практика: объяснить различие host/target при компиляции proc-macro, проследить преобразование TokenStream -> AST -> TokenStream. Разобрать shell quoting, subshell, коды возврата, проверку HTTP и безопасное владение временным файлом. Установщик не запускать для изучения: он скачивает upstream-бинарник и изменяет PATH. Первый учебный проход по всей исходной инвентаризации завершён.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -391,10 +398,10 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 227. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 227. Все 234 позиции исходной инвентаризации отмечены: 227 Rust-файлов, 6 Cargo.toml и install.sh. Это покрытие первого учебного прохода, не подтверждение сборки, rustdoc или полного анализа безопасности. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
-- [ ] [`install.sh`](../../install.sh)
+- [x] [`install.sh`](../../install.sh)
 - [x] [`shai-cli/Cargo.toml`](../../shai-cli/Cargo.toml)
 - [x] [`shai-cli/src/fc/client.rs`](../../shai-cli/src/fc/client.rs)
 - [x] [`shai-cli/src/fc/history.rs`](../../shai-cli/src/fc/history.rs)
@@ -625,5 +632,5 @@ limitations under the License.
 - [x] [`shai-llm/src/tool/mod.rs`](../../shai-llm/src/tool/mod.rs)
 - [x] [`shai-llm/src/tool/test_so.rs`](../../shai-llm/src/tool/test_so.rs)
 - [x] [`shai-llm/src/tool/tool.rs`](../../shai-llm/src/tool/tool.rs)
-- [ ] [`shai-macros/Cargo.toml`](../../shai-macros/Cargo.toml)
+- [x] [`shai-macros/Cargo.toml`](../../shai-macros/Cargo.toml)
 - [x] [`shai-macros/src/lib.rs`](../../shai-macros/src/lib.rs)
