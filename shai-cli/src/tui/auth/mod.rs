@@ -1,3 +1,29 @@
+//! # Урок 227. Auth TUI: карта модулей и расчёт высоты ошибки
+//!
+//! auth.rs управляет состояниями мастера настройки провайдера.
+//! config_list показывает сохранённые профили, config_providers —
+//! типы провайдеров, config_env — параметры подключения,
+//! config_model — доступные модели. pub use auth::AppAuth повторно экспортирует тип
+//! AppAuth через родительский модуль.
+//! Это конфигурация клиента LLM, не аутентификация HTTP-клиентов
+//! SHAI и не реализация OAuth для MCP.
+//!
+//! error_height — общий helper для высоты сообщения.
+//! width.max(1) исключает деление на ноль, затем width
+//! преобразуется в usize для арифметики длин.
+//! lines() разбивает по логическим строкам, chars().count()
+//! считает Unicode scalar values. div_ceil вычисляет
+//! округление деления вверх: 25/10 даёт 3 ряда.
+//! max(1) сохраняет один ряд для пустой внутренней строки.
+//! sum объединяет оценки, затем высота ограничивается 1..8.
+//! Это приближение: число char не равно экранной ширине,
+//! а перенос слов в Paragraph может отличаться.
+//! Ограничение до восьми строк не предоставляет прокрутку,
+//! поэтому часть длинной ошибки может быть скрыта.
+//! Тесты покрывают ASCII, пустой ввод, несколько строк,
+//! нулевую ширину и cap, но не широкие Unicode-символы.
+//! Исходная логика сохранена, тесты не запускались.
+
 pub mod auth;
 pub mod config_env;
 pub mod config_list;
@@ -14,6 +40,7 @@ const MAX_ERROR_HEIGHT: u16 = 8;
 /// Each input line takes at least one row, plus one extra row per `width`
 /// columns it spans. The result is at least 1 and capped at [`MAX_ERROR_HEIGHT`].
 pub(super) fn error_height(error: &str, width: u16) -> u16 {
+    // Не допускаем деления на ноль при оценке переноса.
     let width = width.max(1) as usize;
     let lines: usize = error
         .lines()

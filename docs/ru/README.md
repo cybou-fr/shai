@@ -363,6 +363,19 @@ limitations under the License.
 
 Практика: вычислить индекс RGB в ANSI-кубе 6×6×6, объяснить интерполяцию и отличие char от ширины ячейки. Рассчитать spacer status bar, границы логической и экранной прокрутки. Проследить выбранный индекс и offset видимого окна, сравнить стабильное имя агента с индексом snapshot сессий. Разобрать множественный выбор prompts и жизненный цикл ListState. Исходная логика и лицензионные заголовки сохранены. Сборка, TUI и тесты не запускались.
 
+## Часть XXVIII. Разрешения и конфигурация LLM-провайдеров
+
+225. [PermissionWidget: подтверждение, Cell и прокрутка](../../shai-cli/src/tui/perm.rs).
+226. [Полноэкранный диалог разрешений](../../shai-cli/src/tui/perm_alt_screen.rs).
+227. [Auth TUI: модули и геометрия ошибки](../../shai-cli/src/tui/auth/mod.rs).
+228. [AppAuth: конечный автомат конфигурации](../../shai-cli/src/tui/auth/auth.rs).
+229. [ModalProviders: каталог адаптеров](../../shai-cli/src/tui/auth/config_providers.rs).
+230. [ModalEnvs: секреты, fetch и cancellation](../../shai-cli/src/tui/auth/config_env.rs).
+231. [ModalModel: фильтрация и выбор модели](../../shai-cli/src/tui/auth/config_model.rs).
+232. [ModalConfig: безопасные метки и сохранение](../../shai-cli/src/tui/auth/config_list.rs).
+
+Практика: различить Allow, AllowAlways и Deny; проследить Cell и геометрию горизонтальной прокрутки. Нарисовать AuthState и переходы Back/Next/Done, объяснить mem::replace, JoinHandle и две ошибки Result. Проверить Shift+Tab при нулевом индексе, различие маскирования и хранения секрета, безопасное представление URL и несогласованность env/save. Все 227 Rust-файлов исходного снимка прошли первый учебный проход. Сборка, тесты, TUI и внешние API не запускались.
+
 ## Модель мышления
 
 Состояние отвечает на вопрос «на каком этапе агент?», событие — «что произошло?», обработчик — «что сделать в ответ?». Например, Starting + AgentInitialized приводит к Running, если последнее сообщение пользовательское, иначе к Paused. Running + ThinkingStart инициирует следующий шаг. Processing + ToolsCompleted возвращает к Running или Paused в зависимости от отказа. Это лишь изученные переходы, а не полная схема агента.
@@ -378,7 +391,7 @@ limitations under the License.
 
 ## Покрытие
 
-Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 219. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
+Снимок исходного дерева: `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Rust: 227; учебный проход Rust: 227. Также включены Cargo.toml и shell-скрипты. Сборка и тесты в этом проходе не запускались.
 
 - [x] [`Cargo.toml`](../../Cargo.toml)
 - [ ] [`install.sh`](../../install.sh)
@@ -402,12 +415,12 @@ limitations under the License.
 - [x] [`shai-cli/src/tui/agent_picker.rs`](../../shai-cli/src/tui/agent_picker.rs)
 - [x] [`shai-cli/src/tui/agent_state.rs`](../../shai-cli/src/tui/agent_state.rs)
 - [x] [`shai-cli/src/tui/app.rs`](../../shai-cli/src/tui/app.rs)
-- [ ] [`shai-cli/src/tui/auth/auth.rs`](../../shai-cli/src/tui/auth/auth.rs)
-- [ ] [`shai-cli/src/tui/auth/config_env.rs`](../../shai-cli/src/tui/auth/config_env.rs)
-- [ ] [`shai-cli/src/tui/auth/config_list.rs`](../../shai-cli/src/tui/auth/config_list.rs)
-- [ ] [`shai-cli/src/tui/auth/config_model.rs`](../../shai-cli/src/tui/auth/config_model.rs)
-- [ ] [`shai-cli/src/tui/auth/config_providers.rs`](../../shai-cli/src/tui/auth/config_providers.rs)
-- [ ] [`shai-cli/src/tui/auth/mod.rs`](../../shai-cli/src/tui/auth/mod.rs)
+- [x] [`shai-cli/src/tui/auth/auth.rs`](../../shai-cli/src/tui/auth/auth.rs)
+- [x] [`shai-cli/src/tui/auth/config_env.rs`](../../shai-cli/src/tui/auth/config_env.rs)
+- [x] [`shai-cli/src/tui/auth/config_list.rs`](../../shai-cli/src/tui/auth/config_list.rs)
+- [x] [`shai-cli/src/tui/auth/config_model.rs`](../../shai-cli/src/tui/auth/config_model.rs)
+- [x] [`shai-cli/src/tui/auth/config_providers.rs`](../../shai-cli/src/tui/auth/config_providers.rs)
+- [x] [`shai-cli/src/tui/auth/mod.rs`](../../shai-cli/src/tui/auth/mod.rs)
 - [x] [`shai-cli/src/tui/command.rs`](../../shai-cli/src/tui/command.rs)
 - [x] [`shai-cli/src/tui/handler.rs`](../../shai-cli/src/tui/handler.rs)
 - [x] [`shai-cli/src/tui/helper.rs`](../../shai-cli/src/tui/helper.rs)
@@ -417,8 +430,8 @@ limitations under the License.
 - [x] [`shai-cli/src/tui/mcp_manager.rs`](../../shai-cli/src/tui/mcp_manager.rs)
 - [x] [`shai-cli/src/tui/mod.rs`](../../shai-cli/src/tui/mod.rs)
 - [x] [`shai-cli/src/tui/modal.rs`](../../shai-cli/src/tui/modal.rs)
-- [ ] [`shai-cli/src/tui/perm.rs`](../../shai-cli/src/tui/perm.rs)
-- [ ] [`shai-cli/src/tui/perm_alt_screen.rs`](../../shai-cli/src/tui/perm_alt_screen.rs)
+- [x] [`shai-cli/src/tui/perm.rs`](../../shai-cli/src/tui/perm.rs)
+- [x] [`shai-cli/src/tui/perm_alt_screen.rs`](../../shai-cli/src/tui/perm_alt_screen.rs)
 - [x] [`shai-cli/src/tui/perm_manager.rs`](../../shai-cli/src/tui/perm_manager.rs)
 - [x] [`shai-cli/src/tui/prompt_picker.rs`](../../shai-cli/src/tui/prompt_picker.rs)
 - [x] [`shai-cli/src/tui/renderer.rs`](../../shai-cli/src/tui/renderer.rs)

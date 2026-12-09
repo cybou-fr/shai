@@ -1,3 +1,35 @@
+//! # Урок 229. ModalProviders: каталог типов и инвариант индекса
+//!
+//! ModalProviders владеет ShaiConfig, Vec<ProviderInfo>,
+//! selected_provider и Option сообщения об ошибке.
+//! ProviderInfo — описание поддерживаемого адаптера,
+//! а не конкретная сохранённая конфигурация с моделью.
+//! new/new_with_error делегируют from_parts, устанавливая
+//! индекс 0 и optional ошибку.
+//!
+//! extract_state(self) потребляет объект: клонирует выбранный
+//! ProviderInfo и перемещает config и весь Vec в кортеж.
+//! Выражение providers[selected_provider] предполагает непустой
+//! список и корректный индекс. Up/Down не выходят за границы
+//! непустого Vec, но Enter безусловно возвращает Next даже
+//! при пустом списке. Последующий extract_state может panic.
+//! В текущем App список формируется из известных адаптеров,
+//! однако generic контракт самого экрана этого не гарантирует.
+//! Тест enter_returns_next с пустым Vec подтверждает именно
+//! этот путь, не проверяя следующий переход.
+//!
+//! При любой клавише error_message очищается; Up/Down меняют
+//! индекс, Esc возвращает Back. Это локальная навигация,
+//! не запрос провайдеру. async fn здесь не выполняет await.
+//! draw строит ограничения по числу providers, высоте ошибки
+//! и строке справки. Paragraph содержит все элементы, отдельного
+//! scroll offset нет: длинный список может обрезаться.
+//! usize as u16 и последующее сложение не защищены для
+//! большого списка. Цвета фиксированы, ThemePalette не передаётся.
+//! Зелёный цвет означает выбор курсора, не проверку подключения.
+//! Тесты проверяют сброс ошибки и Next, а не сеть или полный
+//! мастер. Исходная логика сохранена.
+
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -44,6 +76,7 @@ impl ModalProviders {
     }
 
     pub fn extract_state(self) -> (ShaiConfig, Vec<ProviderInfo>, ProviderInfo) {
+        // Индексирование предполагает непустой каталог.
         let selected_provider = self.providers[self.selected_provider].clone();
         (self.config, self.providers, selected_provider)
     }
@@ -65,6 +98,7 @@ impl ModalProviders {
                     self.selected_provider += 1;
                 }
             }
+            // Проверки пустого Vec в этой ветке нет.
             KeyCode::Enter => return NavAction::Next,
             KeyCode::Esc => return NavAction::Back,
             _ => {}
