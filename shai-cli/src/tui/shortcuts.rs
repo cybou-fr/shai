@@ -1,3 +1,38 @@
+//! # Урок 214. Shortcuts: macro_rules!, адаптация enum и битовые маски
+//!
+//! Shortcuts владеет снимком TuiConfig. load читает файл или defaults.
+//! macro_rules! impl_shortcut_accessors — декларативный макрос:
+//! $($name:ident),+ принимает один или несколько идентификаторов
+//! через запятую. Повторение $(...)+ генерирует getter для каждого.
+//! Например toggle_theme разворачивается в метод, возвращающий
+//! &self.config.shortcuts.toggle_theme. Это генерация кода
+//! при компиляции, не динамический поиск поля в runtime.
+//!
+//! Crossterm KeyCode и ConfigCode — разные enum.
+//! key_event_to_binding сопоставляет известные варианты,
+//! BackTab нормализуется в Tab; Shift берётся из modifiers.
+//! Неизвестный код превращается в ConfigCode::Space.
+//! Следовательно, разные неподдерживаемые клавиши могут совпасть
+//! с настроенным Space. Обычный Char(' ') сохраняется как Char,
+//! что также может отличаться от ConfigCode::Space.
+//! Нормализация регистра символа здесь не выполняется,
+//! хотя parser конфигурации переводит строку в lowercase.
+//!
+//! KeyModifiers — флаги, contains проверяет каждый отдельно,
+//! оператор | объединяет SHIFT/CONTROL/ALT/SUPER.
+//! Дополнительные неизвестные модификаторы не сохраняются.
+//! matches сравнивает всю полученную KeyBinding с заданной,
+//! а не только наличие требуемых модификаторов.
+//! KeyEventKind и state не учитываются этим adapter;
+//! фильтрация Press выполняется в другом слое.
+//! Одинаковые bindings разных действий разрешаются порядком
+//! проверок в key_handler.rs, не этим типом.
+//! Тесты проверяют стандартные Ctrl+T, Ctrl+L, Shift+Tab
+//! и несовпадение модификаторов, но Shortcuts::load читает
+//! реальную конфигурацию окружения. Пользовательские overrides
+//! могут изменить ожидаемые defaults; отдельной fixture нет.
+//! Код сохранён, тесты не запускались.
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use shai_core::config::tui::{
@@ -62,6 +97,7 @@ pub fn key_event_to_binding(event: &KeyEvent) -> KeyBinding {
         KeyCode::PageDown => ConfigCode::PageDown,
         KeyCode::Home => ConfigCode::Home,
         KeyCode::End => ConfigCode::End,
+        // Разные неподдерживаемые коды становятся одним Space.
         _ => ConfigCode::Space,
     };
 
