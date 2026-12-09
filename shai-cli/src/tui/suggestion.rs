@@ -237,7 +237,7 @@ impl FileSuggestion {
         let before_cursor = &chars[..col_safe];
         if let Some(at_pos) = before_cursor.iter().rposition(|&ch| ch == '@') {
             let after_at: String = before_cursor[at_pos + 1..].iter().collect();
-        // rposition ищет по символьным индексам уже существующего Vec<char>.
+            // rposition ищет по символьным индексам уже существующего Vec<char>.
             if !after_at.contains(' ') {
                 return Some((at_pos, after_at));
             }

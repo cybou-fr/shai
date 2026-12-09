@@ -230,8 +230,7 @@ impl ShaiPtyManager {
             std::ffi::CStr::from_ptr(ptr).to_owned()
         };
 
-        let slave_fd =
-            unsafe { libc::open(slave_name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
+        let slave_fd = unsafe { libc::open(slave_name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
         if slave_fd == -1 {
             unsafe { libc::close(master_fd) };
             return Err("Failed to open slave pty".into());
