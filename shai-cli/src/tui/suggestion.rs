@@ -40,14 +40,10 @@
 //!
 //! cursor возвращает row/col; get(row)? даёт текущую строку.
 //! chars().collect() преобразует UTF-8 в Vec<char>, col ограничивается
-//! длиной массива. before_cursor собирает только символы до курсора.
-//! rfind('@') возвращает байтовую позицию в String.
-//! Однако chars().skip(at_pos+1) и chars().take(at_pos) воспринимают
-//! эту позицию как число Unicode scalar values. Это ошибка единиц:
-//! для "é@foo" индекс '@' равен 2 байтам, но 1 символу.
-//! Поисковый текст и позиция подстановки могут оказаться неверными.
-//! Следует последовательно использовать байтовые либо символьные
-//! индексы и проверять контракт cursor конкретного TextArea.
+//! длиной массива. before_cursor теперь является срезом Vec<char>.
+//! rposition возвращает индекс последнего '@' в символах, а не байтах.
+//! Так поиск и позиция подстановки согласованы с TextArea 0.9.2.
+//! Например, в "é@foo" индекс '@' равен 1 символу, а не 2 байтам.
 //! Условие проверяет только ASCII-пробел, не все whitespace.
 //! Последний '@' считается началом ссылки, даже внутри email.
 //!
@@ -70,10 +66,10 @@
 //! Это может неожиданно предложить несвязанную команду.
 //! Оба виджета используют одинаковый принцип циклической
 //! навигации и видимого окна, но код дублируется.
-//! Тесты проверяют prefix, fallback, пробел и wrap-around,
-//! а файловый поиск — только пустое начальное состояние.
-//! Unicode, реальная .gitignore и большие деревья не проверены.
-//! Исходная логика сохранена, тесты не запускались.
+//! Тесты команд проверяют prefix, fallback, пробел и wrap-around.
+//! Добавлены проверки Unicode, нескольких '@', позиции курсора и пробела.
+//! Реальная .gitignore и большие деревья не проверены.
+//! Исправление ограничено индексами; тесты ещё не запускались.
 
 use std::fs;
 
@@ -238,13 +234,12 @@ impl FileSuggestion {
         let chars: Vec<char> = line.chars().collect();
         let col_safe = col.min(chars.len());
 
-        let before_cursor: String = chars.iter().take(col_safe).collect();
-        // rfind возвращает байтовый индекс, а chars().skip ожидает число символов.
-        if let Some(at_pos) = before_cursor.rfind('@') {
-            let after_at: String = before_cursor.chars().skip(at_pos + 1).collect();
+        let before_cursor = &chars[..col_safe];
+        if let Some(at_pos) = before_cursor.iter().rposition(|&ch| ch == '@') {
+            let after_at: String = before_cursor[at_pos + 1..].iter().collect();
+        // rposition ищет по символьным индексам уже существующего Vec<char>.
             if !after_at.contains(' ') {
-                let at_char_pos = before_cursor.chars().take(at_pos).count();
-                return Some((at_char_pos, after_at));
+                return Some((at_pos, after_at));
             }
         }
         None
@@ -443,6 +438,44 @@ mod tests {
         let fs = FileSuggestion::new();
         assert!(!fs.is_active());
         assert_eq!(fs.height(), 0);
+    }
+
+    #[test]
+    fn file_search_uses_character_offsets() {
+        for (prefix, query) in [
+            ("read ", "main.rs"),
+            ("Vérifie ", "résumé"),
+            ("Привет ", "файл"),
+            ("🦀 ", "世界"),
+            ("@old then ", ""),
+        ] {
+            let line = format!("{prefix}@{query}");
+            let mut input = TextArea::new(vec![line]);
+            input.move_cursor(ratatui_textarea::CursorMove::End);
+
+            assert_eq!(
+                FileSuggestion::detect_file_search(&input),
+                Some((prefix.chars().count(), query.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn file_search_respects_cursor_and_spaces() {
+        let prefix = "Vérifie ";
+        let query = "résumé";
+        let mut input = TextArea::new(vec![format!("{prefix}@{query} then explain")]);
+        input.move_cursor(ratatui_textarea::CursorMove::Jump(
+            0,
+            (prefix.chars().count() + 1 + query.chars().count()) as u16,
+        ));
+        assert_eq!(
+            FileSuggestion::detect_file_search(&input),
+            Some((prefix.chars().count(), query.to_string()))
+        );
+
+        input.move_cursor(ratatui_textarea::CursorMove::End);
+        assert_eq!(FileSuggestion::detect_file_search(&input), None);
     }
 
     #[test]

@@ -69,18 +69,16 @@
 //! Нет отдельной проверки допустимого формата ID на этом
 //! уровне. SessionPersist проверяет ID при файловой операции.
 //!
-//! cancel_session ищет объект под lock карты и вызывает
-//! session.cancel().await в теле if let. Временный guard
-//! остаётся на время этой ветки, а cancel дополнительно
-//! ждёт Mutex контроллера. Поэтому запрос отмены может
-//! ожидать завершения активного запроса и блокировать
-//! другие операции реестра. Неизвестный ID возвращает Ok,
-//! не отдельную ошибку. session_count возвращает len карты.
+//! cancel_session клонирует Arc под lock карты и освобождает guard
+//! до session.cancel().await. Другие сессии не блокируются этой операцией.
+//! Отдельный Mutex контроллера остаётся: отмена активной сессии всё ещё
+//! может ждать окончания текущего запроса. Новый тест проверяет реестр
+//! во время ожидания подтверждения Terminate. Неизвестный ID возвращает Ok.
 //! Несмотря на комментарий access control, реестр не связывает
 //! сессию с пользователем или токеном доступа.
 //! Нужны отдельная проверка владельца, квоты восстановления,
 //! ограничение ожидания и согласованный cleanup.
-//! В данном проходе поведение сохранено.
+//! Исправление освобождает реестр, но не меняет остальную семантику отмены.
 
 use openai_dive::v1::resources::chat::ChatMessage;
 use shai_core::agent::{Agent, AgentError};
@@ -328,8 +326,10 @@ impl SessionManager {
         http_request_id: &String,
         session_id: &str,
     ) -> Result<(), AgentError> {
-        // Guard карты удерживается при ожидании cancel в теле ветки.
-        if let Some(session) = self.sessions.lock().await.get(session_id) {
+        // Клонирование Arc освобождает Mutex реестра до await отмены.
+        // Do not hold the registry lock while waiting for the agent to stop.
+        let session = self.sessions.lock().await.get(session_id).cloned();
+        if let Some(session) = session {
             session.cancel(http_request_id).await?;
         }
         Ok(())
@@ -338,5 +338,60 @@ impl SessionManager {
     /// Get the number of active sessions
     pub async fn session_count(&self) -> usize {
         self.sessions.lock().await.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shai_core::agent::{AgentController, AgentRequest, AgentResponse};
+    use tokio::sync::{broadcast, mpsc};
+
+    #[tokio::test]
+    async fn cancellation_releases_registry_before_waiting_for_agent() {
+        let manager = SessionManager::new(SessionManagerConfig::default());
+        let (txcmd, mut rxcmd) = mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = broadcast::channel(1);
+
+        let session = Arc::new(AgentSession::new(
+            "test-session".to_string(),
+            AgentController { txcmd },
+            event_rx,
+            tokio::spawn(std::future::pending::<()>()),
+            tokio::spawn(std::future::pending::<()>()),
+            None,
+            false,
+        ));
+        manager
+            .sessions
+            .lock()
+            .await
+            .insert(session.session_id.clone(), session);
+
+        let request_id = "test-request".to_string();
+        let cancellation = manager.cancel_session(&request_id, "test-session");
+        futures::pin_mut!(cancellation);
+
+        // Poll until the controller is waiting for the termination acknowledgement.
+        assert!(futures::poll!(&mut cancellation).is_pending());
+        let command = rxcmd.try_recv().expect("expected termination command");
+        assert!(matches!(command.command, AgentRequest::Terminate));
+
+        // The global registry must remain available while termination is pending.
+        assert!(manager.sessions.try_lock().is_ok());
+        assert_eq!(manager.session_count().await, 1);
+
+        command.backchannel.send(AgentResponse::Ack).unwrap();
+        cancellation.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_unknown_session_remains_a_no_op() {
+        let manager = SessionManager::new(SessionManagerConfig::default());
+        manager
+            .cancel_session(&"test-request".to_string(), "unknown-session")
+            .await
+            .unwrap();
+        assert_eq!(manager.session_count().await, 0);
     }
 }

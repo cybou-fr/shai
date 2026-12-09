@@ -78,11 +78,10 @@
 //!
 //! detect_file_search возвращает позицию '@' и поисковый текст.
 //! Курсор переносится в начало текущей строки, затем выполняется
-//! at_pos движений Forward и 1+search_text.len() удалений.
-//! Здесь len() считает байты UTF-8, а delete_next_char удаляет
-//! символы: при не-ASCII поиске можно удалить соседний текст.
-//! В suggestion.rs также есть смешение байтовой и символьной
-//! позиции rfind, поэтому Unicode требует отдельной проверки.
+//! at_pos движений Forward и 1+search_text.chars().count() удалений.
+//! Старый len() считал байты UTF-8, что могло удалять соседний текст.
+//! Теперь число удалений соответствует контракту delete_next_char.
+//! Новый тест проверяет сохранение текста до и после имени файла.
 //! Вставляется путь без автоматических кавычек; это текст prompt,
 //! не команда shell. Выбор пути сам по себе не читает файл.
 //!
@@ -98,8 +97,8 @@
 //! draw одновременно читает и изменяет UI state (helper timer).
 //! ToolCallMethod::Auto/FunctionCall имеют пустую метку, остальные
 //! сокращённые символы; эта метка не доказывает метод каждого запроса.
-//! Здесь нет unit-тестов Enter, Unicode, clipboard и истории.
-//! Исходная логика сохранена, интерфейс не запускался.
+//! Добавлен unit-тест подстановки Unicode; Enter, clipboard и история
+//! требуют отдельных тестов. Интерфейс не запускался.
 
 use std::time::{Duration, Instant};
 
@@ -393,8 +392,8 @@ impl InputArea<'_> {
             let cursor = self.input.cursor();
             let _row = cursor.0;
 
-            // len() возвращает байты; delete_next_char работает с символами.
-            let chars_to_delete = 1 + search_text.len();
+            // Удаляем символы, а не байты UTF-8.
+            let chars_to_delete = 1 + search_text.chars().count();
 
             self.input.move_cursor(ratatui_textarea::CursorMove::Head);
             for _ in 0..at_pos {
@@ -717,6 +716,48 @@ impl InputArea<'_> {
         // help
         if let Some(help) = &self.help {
             help.draw(f, help_area, &self.palette);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::theme::Theme;
+    use ratatui_textarea::CursorMove;
+
+    #[test]
+    fn file_completion_preserves_surrounding_unicode_text() {
+        for (prefix, query, path) in [
+            ("read ", "main", "./main.rs"),
+            ("Vérifie ", "résumé", "./résumé.md"),
+            ("Прочитай ", "файл", "./файл.txt"),
+            ("🦀 ", "世界", "./世界.rs"),
+            ("read ", "résumé", "./résumé.md"),
+        ] {
+            let mut area = InputArea::new(Theme::Dark.palette());
+            area.input = TextArea::new(vec![
+                "first line".to_string(),
+                format!("{prefix}@{query} then explain"),
+                "last line".to_string(),
+            ]);
+            area.input.move_cursor(CursorMove::Jump(
+                1,
+                (prefix.chars().count() + 1 + query.chars().count()) as u16,
+            ));
+
+            area.replace_file_search(path);
+
+            let expected = vec![
+                "first line".to_string(),
+                format!("{prefix}{path} then explain"),
+                "last line".to_string(),
+            ];
+            assert_eq!(area.input.lines(), expected.as_slice());
+            assert_eq!(
+                area.input.cursor(),
+                (1, prefix.chars().count() + path.chars().count())
+            );
         }
     }
 }

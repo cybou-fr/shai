@@ -33,16 +33,17 @@
 //! target/debug/examples/measurement_harness относительно CWD.
 //! Это зависит от текущей платформы, настроек Cargo и каталога.
 //! Запускается дочерний процесс с --output-dir и путём сценария.
-//! Код не проверяет его exit status, а ищет в stdout маркеры
-//! HARNESS_JSON_BEGIN/END. find возвращает байтовый индекс,
-//! срез между ASCII-маркерами выделяет JSON.
-//! Посторонний вывод с такими же маркерами может нарушить разбор.
-//! Ошибки запуска превращаются в None, stderr harness не
-//! выводится этим helper целиком. Отдельного timeout нет.
+//! Код теперь проверяет exit status перед разбором JSON.
+//! parse_harness_output ищет ASCII-маркеры HARNESS_JSON_BEGIN/END,
+//! выделяет JSON по байтовым индексам и десериализует Report.
+//! Ошибки запуска, статуса и JSON возвращаются как Result::Err.
+//! Посторонний вывод с такими же маркерами может нарушить разбор;
+//! отдельного timeout нет. Содержимое stderr не включено в отчёт.
 //!
-//! truncate_str использует s.len() и байтовый срез.
-//! Если граница проходит внутри Unicode-символа, возможен panic;
-//! max_len < 3 также проблемен при усечении.
+//! truncate_str теперь считает Unicode scalar values через chars().count(),
+//! а префикс строит через take, не разрезая UTF-8. При лимите до трёх
+//! возвращает соответствующее число точек, если строка не помещается.
+//! Ширина терминальных ячеек и границы графем отдельно не учитываются.
 //! format_status различает PASS, FAIL и NO VERIFY:
 //! пустой список проверок не считается успешной верификацией.
 //! all требует успеха каждого предоставленного элемента.
@@ -53,18 +54,19 @@
 //! секундной точностью. Запуски в одну секунду могут совпасть.
 //! Имя подкаталога берётся из file_stem: одинаковые имена
 //! скриптов из разных каталогов могут использовать один output.
-//! Сценарии выполняются последовательно, успешный JSON Report
-//! добавляется в Vec, отсутствие отчёта только печатается.
-//! Следовательно, отчёт FAIL и отсутствие отчёта — разные
-//! состояния, но последнее не учитывается в финальных счётчиках.
+//! Сценарии выполняются последовательно: корректный Report добавляется
+//! в reports, а ошибка исполнения или разбора — в errors.
+//! FAIL означает неудачную верификацию, ERROR — сбой harness/отчёта.
+//! Итоговая таблица содержит обе категории и выводится даже при всех ERROR.
 //!
 //! Таблица форматирует поля через ширину и выравнивание.
 //! Токены вычисляются input + output без повторного добавления
 //! cached, длительность миллисекунд преобразуется в секунды
 //! через f64. sum агрегирует только полученные отчёты.
-//! Число passed/failed/no_verify не обязательно равно числу
-//! всех запущенных сценариев; программа не возвращает отдельный
-//! неуспешный exit code при FAIL или отсутствующем отчёте.
+//! passed + failed + no_verify + errors равно числу попыток.
+//! Токены и время относятся только к корректным отчётам (reported).
+//! Код завершения runner по-прежнему не меняется при FAIL/ERROR.
+//! Добавлены тесты обработки Output и безопасного сокращения UTF-8.
 //! Нет повторных измерений, контроля конфигурации или статистики
 //! разброса. Для сравнения агентов нужно фиксировать модели,
 //! версии, сценарии, число запусков, ошибки и условия выполнения.
@@ -72,7 +74,7 @@
 
 use serde::Deserialize;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// JSON output from measurement_harness
 #[derive(Deserialize, Debug)]
@@ -152,9 +154,9 @@ fn build_harness() -> Result<(), String> {
     Ok(())
 }
 
-fn run_benchmark(script_path: &PathBuf, output_dir: &str) -> Option<Report> {
+fn run_benchmark(script_path: &PathBuf, output_dir: &str) -> Result<Report, String> {
     let harness_bin = std::env::current_dir()
-        .ok()?
+        .map_err(|e| format!("Failed to resolve working directory: {}", e))?
         .join("target/debug/examples/measurement_harness");
 
     eprintln!("\n>>> Running {}", script_path.display());
@@ -164,7 +166,15 @@ fn run_benchmark(script_path: &PathBuf, output_dir: &str) -> Option<Report> {
         .arg(output_dir)
         .arg(script_path)
         .output()
-        .ok()?;
+        .map_err(|e| format!("Failed to launch measurement_harness: {}", e))?;
+
+    parse_harness_output(&output)
+}
+
+fn parse_harness_output(output: &Output) -> Result<Report, String> {
+    if !output.status.success() {
+        return Err(format!("measurement_harness exited with {}", output.status));
+    }
 
     // JSON ищется в stdout без проверки статуса процесса.
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -183,27 +193,49 @@ fn run_benchmark(script_path: &PathBuf, output_dir: &str) -> Option<Report> {
         }
     };
 
-    match json_str {
-        Some(json) => match serde_json::from_str::<Report>(json) {
-            Ok(report) => Some(report),
-            Err(e) => {
-                eprintln!("  Failed to parse JSON: {}", e);
-                None
-            }
-        },
-        None => {
-            eprintln!("  Failed to find JSON markers in harness output");
-            None
-        }
-    }
+    let json = json_str.ok_or("Failed to find JSON markers in harness output")?;
+    serde_json::from_str(json).map_err(|e| format!("Failed to parse JSON: {}", e))
 }
 
 fn truncate_str(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
-        s.to_string()
-    } else {
-        // Байтовый срез может пересечь границу UTF-8 char.
-        format!("{}...", &s[..max_len - 3])
+    if s.chars().count() <= max_len {
+        return s.to_string();
+    }
+
+    if max_len <= 3 {
+        return ".".repeat(max_len);
+    }
+
+    let prefix: String = s.chars().take(max_len - 3).collect();
+    format!("{}...", prefix)
+}
+
+#[cfg(test)]
+mod truncate_tests {
+    use super::truncate_str;
+
+    #[test]
+    fn preserves_strings_that_fit() {
+        assert_eq!(truncate_str("hello", 5), "hello");
+        assert_eq!(truncate_str("résumé", 6), "résumé");
+        assert_eq!(truncate_str("世界", 2), "世界");
+        assert_eq!(truncate_str("", 0), "");
+    }
+
+    #[test]
+    fn truncates_on_character_boundaries() {
+        assert_eq!(truncate_str("abcdefgh", 5), "ab...");
+        assert_eq!(truncate_str("éééééé", 4), "é...");
+        assert_eq!(truncate_str("Привет", 5), "Пр...");
+        assert_eq!(truncate_str("世界你好啊", 4), "世...");
+        assert_eq!(truncate_str("🦀🐱🐶🐰🐮", 4), "🦀...");
+    }
+
+    #[test]
+    fn handles_limits_smaller_than_ellipsis() {
+        for limit in 0..=3 {
+            assert_eq!(truncate_str("abcdef", limit), ".".repeat(limit));
+        }
     }
 }
 
@@ -238,6 +270,7 @@ fn main() {
     eprintln!("Running {} benchmark(s)...\n", scripts.len());
 
     let mut reports = Vec::new();
+    let mut errors = Vec::new();
     for (i, script) in scripts.iter().enumerate() {
         let task_name = script
             .file_stem()
@@ -251,19 +284,23 @@ fn main() {
             scripts.len(),
             script.file_name().unwrap_or_default().to_string_lossy()
         );
-        if let Some(report) = run_benchmark(script, &output_dir) {
-            let total_tokens = report.summary.total_input + report.summary.total_output;
-            eprintln!(
-                "  {} {} | {} tokens | {:.1}s",
-                format_status(&report),
-                truncate_str(&report.name, 30),
-                total_tokens,
-                report.total_duration_ms as f64 / 1000.0,
-            );
+        match run_benchmark(script, &output_dir) {
+            Ok(report) => {
+                let total_tokens = report.summary.total_input + report.summary.total_output;
+                eprintln!(
+                    "  {} {} | {} tokens | {:.1}s",
+                    format_status(&report),
+                    truncate_str(&report.name, 30),
+                    total_tokens,
+                    report.total_duration_ms as f64 / 1000.0,
+                );
+                reports.push(report);
+            }
+            Err(error) => {
+                eprintln!("  ERROR: {}", error);
+                errors.push((script, error));
+            }
             // В агрегат попадают только сценарии с разобранным отчётом.
-            reports.push(report);
-        } else {
-            eprintln!("  FAILED to produce output");
         }
     }
 
@@ -288,32 +325,99 @@ fn main() {
         );
     }
 
-    // Aggregate stats
-    if !reports.is_empty() {
-        let total_tokens: u32 = reports
-            .iter()
-            .map(|r| r.summary.total_input + r.summary.total_output)
-            .sum();
-        let total_duration: u64 = reports.iter().map(|r| r.total_duration_ms).sum();
-        let passed = reports
-            .iter()
-            .filter(|r| !r.verification.is_empty() && r.verification.iter().all(|v| v.passed))
-            .count();
-        let failed = reports
-            .iter()
-            .filter(|r| !r.verification.is_empty() && !r.verification.iter().all(|v| v.passed))
-            .count();
-        let no_verify = reports.iter().filter(|r| r.verification.is_empty()).count();
-
+    for (script, error) in &errors {
         println!(
-            "\nTotal: {} passed, {} failed, {} no-verify | {} tokens | {:.1}s",
-            passed,
-            failed,
-            no_verify,
-            total_tokens,
-            total_duration as f64 / 1000.0
+            "{:<30} {:<12} {:<10} {:<8} {:>10} {:>10}",
+            script.display(),
+            "-",
+            "-",
+            "ERROR",
+            "-",
+            "-"
         );
+        println!("  {}", error);
     }
 
+    // Aggregate stats: token and duration totals cover valid reports only.
+    let total_tokens: u32 = reports
+        .iter()
+        .map(|r| r.summary.total_input + r.summary.total_output)
+        .sum();
+    let total_duration: u64 = reports.iter().map(|r| r.total_duration_ms).sum();
+    let passed = reports
+        .iter()
+        .filter(|r| !r.verification.is_empty() && r.verification.iter().all(|v| v.passed))
+        .count();
+    let failed = reports
+        .iter()
+        .filter(|r| !r.verification.is_empty() && !r.verification.iter().all(|v| v.passed))
+        .count();
+    let no_verify = reports.iter().filter(|r| r.verification.is_empty()).count();
+
+    println!(
+        "\nTotal: {} attempted, {} passed, {} failed, {} no-verify, {} errors | reported: {} tokens | {:.1}s",
+        scripts.len(),
+        passed,
+        failed,
+        no_verify,
+        errors.len(),
+        total_tokens,
+        total_duration as f64 / 1000.0
+    );
+
     eprintln!("\nResults written to: {}/", run_dir);
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    const VALID_REPORT: &str = r#"<<<HARNESS_JSON_BEGIN>>>
+{
+    "name": "task",
+    "category": "bugfix",
+    "difficulty": "easy",
+    "model": "test-model",
+    "goal": "test",
+    "summary": {
+        "total_input": 10,
+        "total_output": 5,
+        "total_cached": 0,
+        "total_tool_calls": 1
+    },
+    "verification": [{"command": "false", "passed": false}],
+    "total_duration_ms": 100
+}
+<<<HARNESS_JSON_END>>>"#;
+
+    fn output(code: i32, stdout: &str) -> Output {
+        Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn successful_harness_can_report_failed_verification() {
+        let report = parse_harness_output(&output(0, VALID_REPORT)).unwrap();
+        assert_eq!(format_status(&report), "FAIL");
+    }
+
+    #[test]
+    fn nonzero_exit_rejects_even_valid_json() {
+        let error = parse_harness_output(&output(1, VALID_REPORT)).unwrap_err();
+        assert!(error.contains("measurement_harness exited"));
+    }
+
+    #[test]
+    fn missing_and_invalid_reports_are_errors() {
+        let error = parse_harness_output(&output(0, "no report")).unwrap_err();
+        assert!(error.contains("JSON markers"));
+
+        let invalid = "<<<HARNESS_JSON_BEGIN>>>\nnot json\n<<<HARNESS_JSON_END>>>";
+        let error = parse_harness_output(&output(0, invalid)).unwrap_err();
+        assert!(error.contains("Failed to parse JSON"));
+    }
 }
