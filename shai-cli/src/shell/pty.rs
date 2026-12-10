@@ -1,4 +1,3 @@
-use libc::c_char;
 use std::io::{self, Read, Write};
 use std::os::unix::io::RawFd;
 use std::path::PathBuf;
@@ -87,21 +86,18 @@ impl ShaiPtyManager {
             return Err("Failed to unlock pty".into());
         }
 
-        let slave_name = unsafe {
+        let slave_name: std::ffi::CString = unsafe {
             let ptr = libc::ptsname(master_fd);
             if ptr.is_null() {
                 libc::close(master_fd);
                 return Err("Failed to get slave pty name".into());
             }
-            std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned()
+            // Preserve the NUL terminator required by libc::open.
+            std::ffi::CStr::from_ptr(ptr).to_owned()
         };
 
-        let slave_fd = unsafe {
-            libc::open(
-                slave_name.as_ptr() as *const c_char,
-                libc::O_RDWR | libc::O_NOCTTY,
-            )
-        };
+        let slave_fd =
+            unsafe { libc::open(slave_name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
         if slave_fd == -1 {
             unsafe { libc::close(master_fd) };
             return Err("Failed to open slave pty".into());
