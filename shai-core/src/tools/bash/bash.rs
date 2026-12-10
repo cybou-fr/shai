@@ -24,7 +24,9 @@ pub(crate) fn drain_truncation_marker() -> String {
 // Windows' bash.exe on PATH can be a WSL launcher. The agent's filesystem
 // tools operate on native Windows paths, so require an explicit native Bash.
 #[cfg(windows)]
-fn windows_bash_path(value: Option<std::ffi::OsString>) -> Result<std::path::PathBuf, &'static str> {
+fn windows_bash_path(
+    value: Option<std::ffi::OsString>,
+) -> Result<std::path::PathBuf, &'static str> {
     let path = value
         .map(std::path::PathBuf::from)
         .ok_or("Set SHAI_BASH_PATH to the absolute path of Git for Windows bash.exe")?;
@@ -34,10 +36,73 @@ fn windows_bash_path(value: Option<std::ffi::OsString>) -> Result<std::path::Pat
     Ok(path)
 }
 
+/// Keeps the Bash process and descendants in a Windows job. Closing the job
+/// handle terminates any remaining processes, including on timeout/cancel.
+#[cfg(windows)]
+struct WindowsJob(isize);
+
+#[cfg(windows)]
+impl WindowsJob {
+    fn assign(child: &tokio::process::Child) -> std::io::Result<Self> {
+        use std::mem::size_of;
+        use std::ptr::null;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        if job.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let close_job = || unsafe { windows_sys::Win32::Foundation::CloseHandle(job) };
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let configured = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const _,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if configured == 0 {
+            let error = std::io::Error::last_os_error();
+            close_job();
+            return Err(error);
+        }
+
+        let Some(process) = child.raw_handle() else {
+            let error = std::io::Error::last_os_error();
+            close_job();
+            return Err(error);
+        };
+        if unsafe { AssignProcessToJobObject(job, process as _) } == 0 {
+            let error = std::io::Error::last_os_error();
+            close_job();
+            return Err(error);
+        }
+
+        Ok(Self(job as isize))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsJob {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0 as _) };
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_bash_tests {
-    use super::windows_bash_path;
+    use super::{windows_bash_path, BashTool};
+    use crate::tools::bash::structs::BashToolParams;
+    use std::collections::HashMap;
     use std::path::PathBuf;
+    use tokio_util::sync::CancellationToken;
 
     #[test]
     fn requires_explicit_absolute_bash_path() {
@@ -50,6 +115,76 @@ mod windows_bash_tests {
             windows_bash_path(Some(path.clone().into_os_string())).unwrap(),
             path
         );
+    }
+
+    async fn assert_git_bash_descendant_is_terminated(cancel: bool) {
+        let bash = std::env::var_os("SHAI_BASH_PATH").expect("set SHAI_BASH_PATH to Git Bash");
+        let bash = windows_bash_path(Some(bash)).unwrap();
+        assert!(
+            bash.is_file(),
+            "Git Bash does not exist: {}",
+            bash.display()
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let workdir = temp.path().join("SHAI native Ω space");
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let tool = BashTool::new();
+        let cancel_token = CancellationToken::new();
+        let params = BashToolParams {
+            command: "sleep 30 & echo $! > child.pid; wait".to_string(),
+            timeout: Some(1),
+            working_dir: Some(workdir.to_string_lossy().into_owned()),
+            env: HashMap::new(),
+        };
+        let command = tool.execute_command(&params, Some(cancel_token.clone()));
+        tokio::pin!(command);
+
+        let result = if cancel {
+            tokio::select! {
+                result = &mut command => result,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                    cancel_token.cancel();
+                    command.await
+                }
+            }
+        } else {
+            command.await
+        };
+        assert!(
+            result.is_err(),
+            "expected timeout/cancellation, got {result:?}"
+        );
+        assert!(
+            workdir.join("child.pid").is_file(),
+            "Bash did not start its child"
+        );
+
+        let pid = std::fs::read_to_string(workdir.join("child.pid")).unwrap();
+        let (_, _, exit_code) = tool
+            .execute_command(
+                &BashToolParams {
+                    command: format!("kill -0 {}", pid.trim()),
+                    timeout: Some(5),
+                    working_dir: Some(workdir.to_string_lossy().into_owned()),
+                    env: HashMap::new(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_ne!(exit_code, 0, "Git Bash descendant {pid} survived cleanup");
+    }
+
+    #[tokio::test]
+    async fn timeout_terminates_git_bash_descendants() {
+        assert_git_bash_descendant_is_terminated(false).await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_terminates_git_bash_descendants() {
+        assert_git_bash_descendant_is_terminated(true).await;
     }
 }
 
@@ -252,6 +387,16 @@ impl BashTool {
         cmd.process_group(0);
 
         let mut child = cmd.spawn()?;
+
+        #[cfg(windows)]
+        let _job = match WindowsJob::assign(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(error.into());
+            }
+        };
 
         let stdout_buf = Arc::new(Mutex::new(DrainBuf::new()));
         let stderr_buf = Arc::new(Mutex::new(DrainBuf::new()));

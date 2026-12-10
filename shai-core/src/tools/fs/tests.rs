@@ -11,6 +11,57 @@ mod integration_tests {
     use std::sync::Arc;
     use tempfile::tempdir;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn test_windows_paths_with_drive_space_and_unicode() {
+        use crate::tools::fs::{
+            read::structs::{ReadFileSpec, ReadToolParams},
+            write::structs::{WriteFileSpec, WriteToolParams},
+        };
+        use crate::tools::{ReadTool, WriteTool};
+
+        let temp_dir = tempdir().unwrap();
+        let directory = temp_dir.path().join("SHAI native Ω space");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("résumé 文件.txt");
+        let path_text = path.to_str().expect("Windows path should be Unicode");
+        assert!(path_text.as_bytes().get(1) == Some(&b':'), "{path_text}");
+
+        let log = Arc::new(FsOperationLog::new());
+        let write = WriteTool::new(log.clone());
+        let read = ReadTool::new(log);
+        let written = write
+            .execute(
+                WriteToolParams {
+                    files: vec![WriteFileSpec {
+                        path: path_text.to_string(),
+                        content: "Windows native path ✓".to_string(),
+                    }],
+                },
+                None,
+            )
+            .await;
+        assert!(written.is_success(), "{written:?}");
+
+        let read_result = read
+            .execute(
+                ReadToolParams {
+                    files: vec![ReadFileSpec {
+                        path: path_text.to_string(),
+                        offset: None,
+                        limit: None,
+                        outline: false,
+                    }],
+                },
+                None,
+            )
+            .await;
+        assert!(read_result.is_success(), "{read_result:?}");
+        if let crate::tools::types::ToolResult::Success { output, .. } = read_result {
+            assert!(output.contains("Windows native path ✓"));
+        }
+    }
+
     /// Test 1: Basic file operations workflow
     /// Tests: write -> ls -> read -> edit in sequence
     #[tokio::test]
