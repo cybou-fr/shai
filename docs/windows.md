@@ -61,6 +61,10 @@ timeout, descendant cleanup and Unicode filesystem paths. OpenSSL was absent
 from the Windows dependency graph. The Linux filesystem workflow test passed,
 and its dependency graph retained vendored OpenSSL.
 
+The cancellation test waits for a parseable descendant PID and checks the exact
+`Command was cancelled by user` error. Suspended test children are terminated
+and reaped if Job assignment or thread resume fails.
+
 Full workspace test execution, live LM Studio integration and native macOS
 builds were not performed. No external LLM provider was contacted during
 these checks. Windows ConPTY, shell hooks and Unix-specific test fixtures
