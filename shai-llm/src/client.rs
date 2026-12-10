@@ -131,7 +131,8 @@
 //! ошибки для проверки классификации, Retry-After, cap и backoff.
 //! Эти тесты не требуют реального вызова модели, но не доказывают
 //! корректность каждого сетевого сценария или provider-specific API.
-//! В этом учебном проходе они не запускались.
+//! По VALIDATION.md два локальных completion_validation_tests прошли в WSL2.
+//! Mock HTTP-ответы подтверждают инвариант непустых choices, но не реальную модель.
 
 use crate::tool::ToolBox;
 use crate::ToolCallMethod;
