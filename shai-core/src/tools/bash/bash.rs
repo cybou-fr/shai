@@ -21,6 +21,38 @@ pub(crate) fn drain_truncation_marker() -> String {
     )
 }
 
+// Windows' bash.exe on PATH can be a WSL launcher. The agent's filesystem
+// tools operate on native Windows paths, so require an explicit native Bash.
+#[cfg(windows)]
+fn windows_bash_path(value: Option<std::ffi::OsString>) -> Result<std::path::PathBuf, &'static str> {
+    let path = value
+        .map(std::path::PathBuf::from)
+        .ok_or("Set SHAI_BASH_PATH to the absolute path of Git for Windows bash.exe")?;
+    if !path.is_absolute() {
+        return Err("SHAI_BASH_PATH must be an absolute path to Git for Windows bash.exe");
+    }
+    Ok(path)
+}
+
+#[cfg(all(test, windows))]
+mod windows_bash_tests {
+    use super::windows_bash_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn requires_explicit_absolute_bash_path() {
+        assert!(windows_bash_path(None).is_err());
+        assert!(windows_bash_path(Some("".into())).is_err());
+        assert!(windows_bash_path(Some("bash.exe".into())).is_err());
+        assert!(windows_bash_path(Some(r"C:bin\bash.exe".into())).is_err());
+        let path = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
+        assert_eq!(
+            windows_bash_path(Some(path.clone().into_os_string())).unwrap(),
+            path
+        );
+    }
+}
+
 struct DrainBuf {
     bytes: Vec<u8>,
     truncated: bool,
@@ -198,6 +230,9 @@ impl BashTool {
 
         let effective_timeout = resolve_timeout_secs(params.timeout, &self.config);
 
+        #[cfg(windows)]
+        let mut cmd = Command::new(windows_bash_path(std::env::var_os("SHAI_BASH_PATH"))?);
+        #[cfg(not(windows))]
         let mut cmd = Command::new("bash");
         cmd.args(["-c", &params.command]);
 

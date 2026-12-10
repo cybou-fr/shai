@@ -31,6 +31,10 @@ curl -fsSL https://raw.githubusercontent.com/ovh/shai/main/install.sh | SHAI_REL
 
 The `shai` binary will be installed in `$HOME/.local/bin`
 
+### Native Windows (experimental)
+
+See [Windows build and usage](./docs/windows.md) for the MSVC build, Git Bash configuration, and current limitations. The Unix shell integration is not available on Windows.
+
 ## Quick Start
 
 By default `shai` uses OVHcloud as an anonymous user meaning you will be rate limited! If you want to sign in with your account or select another provider, run:
