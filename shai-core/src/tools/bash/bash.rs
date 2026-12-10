@@ -17,6 +17,25 @@
 //! В Unix создаётся отдельная группа процессов. #[cfg(unix)] означает
 //! условную компиляцию, а не проверку платформы во время выполнения.
 //!
+//! ## Windows: Job Object и время жизни HANDLE
+//!
+//! SHAI_BASH_PATH задаёт абсолютный путь к Git Bash: запуск WSL
+//! вместо Windows shell менял бы семантику файловых путей.
+//! WindowsJob владеет HANDLE; Drop закрывает его через CloseHandle.
+//! JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE завершает оставшиеся процессы,
+//! назначенные этому job. WindowsJob хранит handle как isize;
+//! преобразование не дублирует ресурс и требует строгого владения.
+//! При отказе настройки или назначения job закрывается, а прямой
+//! Child останавливается; ошибка возвращается вызывающему.
+//! Важное ограничение: spawn предшествует AssignProcessToJobObject.
+//! Ранний потомок может появиться до назначения; тесты не доказывают
+//! отсутствие этой гонки. Для строгого cleanup нужна отдельная
+//! проверка стратегии запуска с назначением job до исполнения.
+//! Тесты timeout и cancellation используют Git Bash sleep и проверяют
+//! его PID; они не являются доказательством безопасности песочницы.
+//! Результаты Windows-ветки см. docs/windows.md; интеграцию learn
+//! необходимо повторно проверить на Windows и WSL2.
+//!
 //! ## Буферы, владение и UTF-8
 //!
 //! stdout и stderr читаются отдельными асинхронными задачами, чтобы
@@ -83,6 +102,173 @@ pub(crate) fn drain_truncation_marker() -> String {
         "…[truncated: earlier output omitted, keeping last {} bytes]…\n",
         DRAIN_BUFFER_MAX_BYTES
     )
+}
+
+// Windows' bash.exe on PATH can be a WSL launcher. The agent's filesystem
+// tools operate on native Windows paths, so require an explicit native Bash.
+#[cfg(windows)]
+fn windows_bash_path(
+    value: Option<std::ffi::OsString>,
+) -> Result<std::path::PathBuf, &'static str> {
+    let path = value
+        .map(std::path::PathBuf::from)
+        .ok_or("Set SHAI_BASH_PATH to the absolute path of Git for Windows bash.exe")?;
+    if !path.is_absolute() {
+        return Err("SHAI_BASH_PATH must be an absolute path to Git for Windows bash.exe");
+    }
+    Ok(path)
+}
+
+/// Keeps the Bash process and descendants in a Windows job. Closing the job
+/// handle terminates any remaining processes, including on timeout/cancel.
+#[cfg(windows)]
+struct WindowsJob(isize);
+
+#[cfg(windows)]
+impl WindowsJob {
+    fn assign(child: &tokio::process::Child) -> std::io::Result<Self> {
+        use std::mem::size_of;
+        use std::ptr::null;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        if job.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let close_job = || unsafe { windows_sys::Win32::Foundation::CloseHandle(job) };
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let configured = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const _,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if configured == 0 {
+            let error = std::io::Error::last_os_error();
+            close_job();
+            return Err(error);
+        }
+
+        let Some(process) = child.raw_handle() else {
+            let error = std::io::Error::last_os_error();
+            close_job();
+            return Err(error);
+        };
+        if unsafe { AssignProcessToJobObject(job, process as _) } == 0 {
+            let error = std::io::Error::last_os_error();
+            close_job();
+            return Err(error);
+        }
+
+        Ok(Self(job as isize))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsJob {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0 as _) };
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_bash_tests {
+    use super::{windows_bash_path, BashTool};
+    use crate::tools::bash::structs::BashToolParams;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn requires_explicit_absolute_bash_path() {
+        assert!(windows_bash_path(None).is_err());
+        assert!(windows_bash_path(Some("".into())).is_err());
+        assert!(windows_bash_path(Some("bash.exe".into())).is_err());
+        assert!(windows_bash_path(Some(r"C:bin\bash.exe".into())).is_err());
+        let path = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
+        assert_eq!(
+            windows_bash_path(Some(path.clone().into_os_string())).unwrap(),
+            path
+        );
+    }
+
+    async fn assert_git_bash_descendant_is_terminated(cancel: bool) {
+        let bash = std::env::var_os("SHAI_BASH_PATH").expect("set SHAI_BASH_PATH to Git Bash");
+        let bash = windows_bash_path(Some(bash)).unwrap();
+        assert!(
+            bash.is_file(),
+            "Git Bash does not exist: {}",
+            bash.display()
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let workdir = temp.path().join("SHAI native Ω space");
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let tool = BashTool::new();
+        let cancel_token = CancellationToken::new();
+        let params = BashToolParams {
+            command: "sleep 30 & echo $! > child.pid; wait".to_string(),
+            timeout: Some(1),
+            working_dir: Some(workdir.to_string_lossy().into_owned()),
+            env: HashMap::new(),
+        };
+        let command = tool.execute_command(&params, Some(cancel_token.clone()));
+        tokio::pin!(command);
+
+        let result = if cancel {
+            tokio::select! {
+                result = &mut command => result,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                    cancel_token.cancel();
+                    command.await
+                }
+            }
+        } else {
+            command.await
+        };
+        assert!(
+            result.is_err(),
+            "expected timeout/cancellation, got {result:?}"
+        );
+        assert!(
+            workdir.join("child.pid").is_file(),
+            "Bash did not start its child"
+        );
+
+        let pid = std::fs::read_to_string(workdir.join("child.pid")).unwrap();
+        let (_, _, exit_code) = tool
+            .execute_command(
+                &BashToolParams {
+                    command: format!("kill -0 {}", pid.trim()),
+                    timeout: Some(5),
+                    working_dir: Some(workdir.to_string_lossy().into_owned()),
+                    env: HashMap::new(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_ne!(exit_code, 0, "Git Bash descendant {pid} survived cleanup");
+    }
+
+    #[tokio::test]
+    async fn timeout_terminates_git_bash_descendants() {
+        assert_git_bash_descendant_is_terminated(false).await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_terminates_git_bash_descendants() {
+        assert_git_bash_descendant_is_terminated(true).await;
+    }
 }
 
 // Байтовый буфер: текст декодируется только при снятии снимка.
@@ -272,6 +458,9 @@ impl BashTool {
 
         let effective_timeout = resolve_timeout_secs(params.timeout, &self.config);
 
+        #[cfg(windows)]
+        let mut cmd = Command::new(windows_bash_path(std::env::var_os("SHAI_BASH_PATH"))?);
+        #[cfg(not(windows))]
         // Создаём конфигурацию процесса; запуск произойдёт при spawn.
         let mut cmd = Command::new("bash");
         cmd.args(["-c", &params.command]);
@@ -294,6 +483,16 @@ impl BashTool {
 
         // ? распространяет системную ошибку запуска.
         let mut child = cmd.spawn()?;
+
+        #[cfg(windows)]
+        let _job = match WindowsJob::assign(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(error.into());
+            }
+        };
 
         let stdout_buf = Arc::new(Mutex::new(DrainBuf::new()));
         let stderr_buf = Arc::new(Mutex::new(DrainBuf::new()));

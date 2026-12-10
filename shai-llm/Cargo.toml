@@ -9,10 +9,11 @@
 # reqwest предоставляет HTTP, json и stream; native-tls и openssl
 # с vendored предполагают сборку соответствующих компонентов OpenSSL
 # на поддерживаемых конфигурациях, что влияет на время и инструменты сборки.
-# По VALIDATION.md нативный Windows LLM build остановился на OpenSSL
-# из-за отсутствия Perl. Отдельная fix/windows-native ограничивает
-# прямые vendored-зависимости вне Windows; её итоговая сборка ещё
-# не подтверждена в отчёте. Настройки learn здесь не меняются.
+# Первоначально Windows-сборка требовала vendored OpenSSL и Perl.
+# После интеграции fix/windows-native прямые vendored-зависимости
+# ограничены не-Windows платформами; Windows использует Schannel.
+# Отдельная Windows-ветка прошла проверку графа зависимостей;
+# объединённая learn требует повторной проверки.
 # Tokio — асинхронный runtime, futures — абстракции Future/Stream,
 # async-stream — построение потоков через yield, async-trait —
 # адаптация async trait для динамического полиморфизма.
@@ -28,7 +29,7 @@
 # [[example]] объявляет отдельный исполняемый пример:
 # cargo run -p shai-llm --example basic_query.
 # Примеры могут обращаться к настроенному провайдеру и расходовать токены.
-# В этом проходе все настройки и версии сохранены.
+# Версии и платформенные настройки соответствуют интегрированной Windows-ветке.
 
 [package]
 name = "shai-llm"
@@ -38,8 +39,6 @@ edition = "2021"
 [dependencies]
 # New LLM module dependencies
 async-trait = "0.1"
-openssl = { version = "0.10", features = ["vendored"] }
-native-tls = { version = "0.2", features = ["vendored"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
 futures = "0.3"
 serde = { version = "1.0", features = ["derive"] }
@@ -55,6 +54,11 @@ shai-macros = { path = "../shai-macros" }
 fastrand = "2.0"
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
+
+# Preserve vendored OpenSSL on non-Windows targets. Windows native-tls uses Schannel.
+[target.'cfg(not(windows))'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }
+native-tls = { version = "0.2", features = ["vendored"] }
 
 [dev-dependencies]
 paste = "1.0"

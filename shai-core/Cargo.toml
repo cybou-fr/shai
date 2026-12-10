@@ -13,15 +13,10 @@
 # за чтение JSON с комментариями.
 #
 # Важно: TOML-таблица действует до следующего заголовка.
-# После [target.'cfg(unix)'.dependencies] не открывается новая
-# [dependencies], поэтому не только libc, но и следующие
-# shai-llm, shai-macros, rmcp, OAuth и другие зависимости
-# в этом манифесте относятся к Unix. Комментарий Tool system
-# dependencies не завершает таблицу. Это существенный вопрос
-# переносимости сборки на Windows. В VALIDATION.md от 10 декабря
-# 2026 года подтверждён сбой нативной сборки. В learn таблица
-# сохранена; экспериментальное исправление находится отдельно
-# в fix/windows-native. Комментарий не меняет структуру TOML.
+# В исходной версии общие зависимости ошибочно находились в Unix-only
+# таблице. После интеграции fix/windows-native они снова общие;
+# libc остаётся Unix-only, windows-sys — Windows-only.
+# windows-sys предоставляет FFI для Job Objects и HANDLE.
 # shai-llm и shai-macros — локальные зависимости workspace.
 # rmcp включает клиентские транспорты и авторизацию.
 # tracing, tracing-subscriber и tracing-appender обеспечивают
@@ -31,7 +26,7 @@
 # tempfile создаёт временные каталоги, paste помогает макросам.
 # [lints.rust] разрешает некоторые предупреждения, но не делает
 # неиспользуемый код автоматически необходимым.
-# В этом учебном проходе версии, таблицы и настройки сохранены.
+# Версии и платформенные настройки соответствуют интегрированной Windows-ветке.
 
 [package]
 name = "shai-core"
@@ -69,9 +64,6 @@ tree-sitter-php = "0.23"
 tree-sitter-lua = "0.5"
 tree-sitter-bash = "0.25"
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 # Tool system dependencies
 schemars = "1.0.1"
 shai-macros = { path = "../shai-macros" }
@@ -94,6 +86,16 @@ oauth2 = "4.4"
 warp = "0.3"
 anyhow = "1.0"
 webbrowser = "1.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile = "3.23.0"

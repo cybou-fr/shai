@@ -23,7 +23,7 @@ cargo build --release -p shai --locked
 ./target/release/shai --help
 ```
 
-Нативная сборка Windows снимка learn не проходит из-за проблем Cargo и OpenSSL (см. [VALIDATION.md](VALIDATION.md)). Отдельная экспериментальная [fix/windows-native](https://github.com/cybou-fr/shai/tree/fix/windows-native) развивается независимо. Установщик upstream скачивает готовый бинарник и не предназначен для проверки текущего исходного дерева.
+Нативный MSVC-порт из fix/windows-native интегрирован в learn. Для сборки из PowerShell и ограничений см. [WINDOWS.md](WINDOWS.md). Отдельная ветка прошла проверку; совместная валидация learn ещё не выполнена. Установщик upstream скачивает готовый бинарник и не предназначен для проверки текущего исходного дерева.
 
 ## Режимы работы
 

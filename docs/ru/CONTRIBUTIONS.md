@@ -47,7 +47,7 @@ cargo test -p shai-core --example benchmark_runner --locked
 
 ## Что не исправлено
 
-PTY сохраняет ручное владение RawFd и гонки сигналов/фонового ввода. Verification не гарантирует завершение всего дерева процессов. Unicode scalar value не равен grapheme cluster или терминальной колонке. Benchmark runner показывает ошибки, но не меняет exit status при каждом FAIL/ERROR. Нативная Windows-сборка в learn остаётся ограничением; независимый порт ведётся отдельно.
+PTY сохраняет ручное владение RawFd и гонки сигналов/фонового ввода. Verification не гарантирует завершение всего дерева процессов. Unicode scalar value не равен grapheme cluster или терминальной колонке. Benchmark runner показывает ошибки, но не меняет exit status при каждом FAIL/ERROR. Нативный Windows-порт интегрирован отдельно от десяти исходных исправлений; его независимая ветка прошла проверки, но совместная валидация learn ещё предстоит. См. [WINDOWS.md](WINDOWS.md).
 
 ## Подготовка upstream PR
 
