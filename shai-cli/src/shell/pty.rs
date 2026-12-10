@@ -425,6 +425,21 @@ mod tests {
     }
 
     #[test]
+    fn ptsname_cstring_preserves_bytes_and_nul_terminator() {
+        let pty = ShaiPtyManager::new().unwrap();
+        let pts_name = unsafe { libc::ptsname(pty.master_fd) };
+        assert!(!pts_name.is_null());
+
+        let borrowed = unsafe { std::ffi::CStr::from_ptr(pts_name) };
+        let source_bytes = borrowed.to_bytes();
+        let owned = borrowed.to_owned();
+
+        assert_eq!(owned.as_bytes(), source_bytes);
+        assert_eq!(owned.as_bytes_with_nul().len(), source_bytes.len() + 1);
+        assert_eq!(owned.as_bytes_with_nul().last(), Some(&0));
+    }
+
+    #[test]
     fn test_pty_pair_communication() {
         let (master_fd, slave_fd) = ShaiPtyManager::create_pty_pair().unwrap();
 
