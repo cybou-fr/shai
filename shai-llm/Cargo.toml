@@ -6,8 +6,6 @@ edition = "2021"
 [dependencies]
 # New LLM module dependencies
 async-trait = "0.1"
-openssl = { version = "0.10", features = ["vendored"] }
-native-tls = { version = "0.2", features = ["vendored"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
 futures = "0.3"
 serde = { version = "1.0", features = ["derive"] }
@@ -23,6 +21,11 @@ shai-macros = { path = "../shai-macros" }
 fastrand = "2.0"
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
+
+# Preserve vendored OpenSSL on non-Windows targets. Windows native-tls uses Schannel.
+[target.'cfg(not(windows))'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }
+native-tls = { version = "0.2", features = ["vendored"] }
 
 [dev-dependencies]
 paste = "1.0"
