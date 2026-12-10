@@ -295,12 +295,20 @@ mod windows_bash_tests {
             .stderr(Stdio::null());
         command.as_std_mut().creation_flags(CREATE_SUSPENDED);
 
+        let job = WindowsJob::new().unwrap();
         let mut child = command.spawn().unwrap();
         assert!(!marker.exists(), "suspended command ran before assignment");
 
-        let job = WindowsJob::new().unwrap();
-        job.assign(&child).unwrap();
-        resume_suspended_process(child.id().unwrap()).unwrap();
+        if let Err(error) = job.assign(&child) {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            panic!("failed to assign suspended test child to job: {error}");
+        }
+        if let Err(error) = resume_suspended_process(child.id().unwrap()) {
+            drop(job);
+            let _ = child.wait().await;
+            panic!("failed to resume suspended test child: {error}");
+        }
         assert!(child.wait().await.unwrap().success());
         drop(job);
         assert!(marker.is_file(), "resumed command did not run");
@@ -321,9 +329,10 @@ mod windows_bash_tests {
 
         let tool = BashTool::new();
         let cancel_token = CancellationToken::new();
+        let pid_file = workdir.join("child.pid");
         let params = BashToolParams {
             command: "sleep 30 & echo $! > child.pid; wait".to_string(),
-            timeout: Some(1),
+            timeout: Some(if cancel { 15 } else { 5 }),
             working_dir: Some(workdir.to_string_lossy().into_owned()),
             env: HashMap::new(),
         };
@@ -331,11 +340,18 @@ mod windows_bash_tests {
         tokio::pin!(command);
 
         let result = if cancel {
-            tokio::select! {
-                result = &mut command => result,
-                _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
-                    cancel_token.cancel();
-                    command.await
+            loop {
+                tokio::select! {
+                    result = &mut command => break result,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
+                        let child_pid = std::fs::read_to_string(&pid_file)
+                            .ok()
+                            .and_then(|pid| pid.trim().parse::<i32>().ok());
+                        if child_pid.is_some() {
+                            cancel_token.cancel();
+                            break command.await;
+                        }
+                    }
                 }
             }
         } else {
@@ -345,12 +361,9 @@ mod windows_bash_tests {
             result.is_err(),
             "expected timeout/cancellation, got {result:?}"
         );
-        assert!(
-            workdir.join("child.pid").is_file(),
-            "Bash did not start its child"
-        );
+        assert!(pid_file.is_file(), "Bash did not start its child");
 
-        let pid = std::fs::read_to_string(workdir.join("child.pid")).unwrap();
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
         let (_, _, exit_code) = tool
             .execute_command(
                 &BashToolParams {

@@ -200,6 +200,7 @@ use serde_json::json;
 pub struct AnthropicProvider {
     api_key: String,
     client: Client,
+    base_url: String,
 }
 
 impl AnthropicProvider {
@@ -207,6 +208,16 @@ impl AnthropicProvider {
         Self {
             api_key,
             client: Client::new(),
+            base_url: ANTHROPIC_API_BASE.to_string(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_base_url(api_key: String, base_url: String) -> Self {
+        Self {
+            api_key,
+            client: Client::new(),
+            base_url,
         }
     }
 
@@ -716,7 +727,7 @@ impl LlmProvider for AnthropicProvider {
 
         let response = self
             .client
-            .post(format!("{}/messages", ANTHROPIC_API_BASE))
+            .post(format!("{}/messages", self.base_url))
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", "2023-06-01")
             .header("Content-Type", "application/json")
@@ -744,7 +755,7 @@ impl LlmProvider for AnthropicProvider {
 
         let response = self
             .client
-            .post(format!("{}/messages", ANTHROPIC_API_BASE))
+            .post(format!("{}/messages", self.base_url))
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", "2023-06-01")
             .header("Content-Type", "application/json")

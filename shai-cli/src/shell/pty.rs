@@ -504,6 +504,21 @@ mod tests {
 
     #[test]
     fn test_drop_does_not_close_reused_master_descriptor() {
+        const CHILD_TEST: &str = "SHAI_PTY_FD_REUSE_CHILD_TEST";
+        if std::env::var_os(CHILD_TEST).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "shell::pty::tests::test_drop_does_not_close_reused_master_descriptor",
+                    "--nocapture",
+                ])
+                .env(CHILD_TEST, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "descriptor reuse child test failed");
+            return;
+        }
+
         use std::os::unix::io::{FromRawFd, IntoRawFd};
         use std::os::unix::net::UnixStream;
 

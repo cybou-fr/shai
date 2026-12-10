@@ -142,3 +142,32 @@ cargo test -p shai-core --example benchmark_runner --locked
 <!--
 Исторический документ docs/ru/VALIDATION.md сохранён отдельно: его десять fix audit и известное описание прежней ошибки Job Object не переписывались как новый native run. Новый совместный результат выше относится к указанному learn checkout.
 -->
+
+## Повторная проверка в maintainer-аудите
+
+После предыдущего отчёта повторно проверен `learn` `7a4bab9714715251fafa09f04e713bb084f68a4f` (audit baseline); upstream `main` зафиксирован как `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Подробная сводка всех одиннадцати contributions и red/green evidence находится в [VALIDATION.md](VALIDATION.md).
+
+На Windows x64/MSVC повторены:
+
+```powershell
+$env:SHAI_BASH_PATH = 'C:\Program Files\Git\bin\bash.exe'
+cargo fmt --all -- --check
+cargo check --workspace --locked
+cargo test --workspace --no-run --locked
+cargo clippy --workspace --all-targets --locked
+cargo test -p shai-core windows_bash_tests --locked
+cargo test -p shai-core test_windows_paths_with_drive_space_and_unicode --locked
+cargo test -p shai-core test_basic_file_operations_workflow --locked
+cargo test -p shai-core test_bash_tool_execution --locked
+cargo test -p shai-core test_timeout_keeps_partial_stdout --locked
+cargo tree -p shai --target x86_64-pc-windows-msvc -i openssl-sys --locked
+cargo tree -p shai --target x86_64-pc-windows-msvc -i schannel --locked
+cargo build --release --locked
+.\target\release\shai.exe --help
+```
+
+Все команды завершились с кодом 0. `windows_bash_tests`: 4 passed; затем три одновременных запуска одного собранного test executable дали 12 passed (по 4 в каждом запуске). Отдельно прошли path/filesystem/Git Bash/timeout фильтры по одному. MSVC `--no-run` собрал пять test executables. `openssl-sys` отсутствует в Windows dependency graph (`nothing to print`), Schannel присутствует. Release executable запущен с `--help`.
+
+Для cancellation test убрано фиксированное ожидание: тест ждёт, пока Git Bash child PID file станет читаемым целым PID, и только после этого посылает cancellation. На ошибке Job assignment suspended child явно убивается и ожидается; при ошибке resume Job закрывается и child ожидается до падения теста. Это предотвращает оставление suspended test process и делает момент cancellation связанным с наблюдаемым запуском потомка.
+
+Внешние LLM providers не использовались. Нативный `POST /v1/chat/completions`, TUI, headless run, локальная конфигурация mock и Git Bash runtime были фактически проверены в предыдущем блоке документа. В этом повторном maintainer-прогоне запущены release `--help` и focused process/path tests, но TUI/headless/HTTP runtime заново не повторялись. LM Studio endpoint не ответил в предыдущем integration run и в этом audit не был повторно доступен; живой локальный model тест остаётся непроверенным. Полная совместимость всех Windows Job nesting policies и macOS runtime остаётся за пределами проверенной среды.
