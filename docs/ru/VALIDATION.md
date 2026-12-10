@@ -194,3 +194,9 @@ cargo clippy --workspace --all-targets --locked  PASS (предупрежден�
 На Windows 11 x64/MSVC повторены fmt, workspace check, workspace `--no-run` (5 test executables), Clippy и `windows_bash_tests` (4 passed). Три параллельных повторных запуска дали ещё 12/12 passed. Отдельно прошли drive-letter path с пробелами и Unicode, filesystem workflow, Git Bash execution, partial output timeout; Windows dependency graph не содержит `openssl-sys`, содержит Schannel. `cargo build --release --locked` завершился успешно; собранный `target/release/shai.exe --help` исполнился. Clippy завершился с кодом 0, сохранились ранее описанные предупреждения документации/API и unused dependencies.
 
 LM Studio не был проверен доступным локальным model endpoint в этом audit; внешние LLM providers не использовались. Anthropic и benchmark red/green сценарии работали исключительно с loopback/fake harness. macOS runtime остаётся непроверенным. См. [WINDOWS.md](WINDOWS.md) по Job Object, Windows runtime и ограничениям.
+
+## Follow-up для upstream-подготовки
+
+Следующая проверка закрыла два NO-GO выше: `fix/pty-cstring` получил тест реального `ptsname` на сохранение байтов и NUL-терминатора; `fix/pty-fd-lifecycle` получил воспроизведение старого stale-close на чистом `main` в дочернем test process и проверку `fcntl` до создания `UnixStream`. Structured Output и Anthropic retry tests находятся в отдельных ветках. Windows cancellation test теперь требует точную ошибку, а suspended test child очищается при ошибке назначения/возобновления.
+
+Все одиннадцать текущих branch tips имеют DCO sign-off и являются потомками upstream `main`; пять обоснованных follow-up commits отправлены fast-forward. Итоговые SHA и команды с результатами записаны в [коротком английском отчёте](../CONTRIBUTION_VALIDATION.md). `main` и шесть остальных contribution refs не изменялись.
