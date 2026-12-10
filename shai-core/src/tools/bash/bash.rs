@@ -25,16 +25,16 @@
 //! JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE завершает оставшиеся процессы,
 //! назначенные этому job. WindowsJob хранит handle как isize;
 //! преобразование не дублирует ресурс и требует строгого владения.
-//! При отказе настройки или назначения job закрывается, а прямой
-//! Child останавливается; ошибка возвращается вызывающему.
-//! Важное ограничение: spawn предшествует AssignProcessToJobObject.
-//! Ранний потомок может появиться до назначения; тесты не доказывают
-//! отсутствие этой гонки. Для строгого cleanup нужна отдельная
-//! проверка стратегии запуска с назначением job до исполнения.
+//! CREATE_SUSPENDED не запускает основной поток до ResumeThread.
+//! Поэтому job создаётся перед spawn, процесс назначается в job,
+//! и только затем основной поток возобновляется. Tool Help snapshot
+//! должен найти ровно один поток нового процесса. При отказе настройки,
+//! назначения или возобновления процесс завершается, ошибка возвращается.
+//! Тест проверяет, что команда не создала файл-маркер до назначения.
 //! Тесты timeout и cancellation используют Git Bash sleep и проверяют
 //! его PID; они не являются доказательством безопасности песочницы.
-//! Результаты Windows-ветки см. docs/windows.md; интеграцию learn
-//! необходимо повторно проверить на Windows и WSL2.
+//! Окружение может запретить вложенные Job Objects. Результаты интеграции
+//! Windows и WSL2 см. в docs/ru/WINDOWS.md.
 //!
 //! ## Буферы, владение и UTF-8
 //!
@@ -126,13 +126,12 @@ struct WindowsJob(isize);
 
 #[cfg(windows)]
 impl WindowsJob {
-    fn assign(child: &tokio::process::Child) -> std::io::Result<Self> {
+    fn new() -> std::io::Result<Self> {
         use std::mem::size_of;
         use std::ptr::null;
         use windows_sys::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
 
         let job = unsafe { CreateJobObjectW(null(), null()) };
@@ -157,18 +156,21 @@ impl WindowsJob {
             return Err(error);
         }
 
-        let Some(process) = child.raw_handle() else {
+        Ok(Self(job as isize))
+    }
+
+    fn assign(&self, child: &tokio::process::Child) -> std::io::Result<()> {
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+        let process = child
+            .raw_handle()
+            .ok_or_else(std::io::Error::last_os_error)?;
+        if unsafe { AssignProcessToJobObject(self.0 as _, process as _) } == 0 {
             let error = std::io::Error::last_os_error();
-            close_job();
-            return Err(error);
-        };
-        if unsafe { AssignProcessToJobObject(job, process as _) } == 0 {
-            let error = std::io::Error::last_os_error();
-            close_job();
             return Err(error);
         }
 
-        Ok(Self(job as isize))
+        Ok(())
     }
 }
 
@@ -177,6 +179,80 @@ impl Drop for WindowsJob {
     fn drop(&mut self) {
         unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0 as _) };
     }
+}
+
+/// Resumes the only thread in a newly-created suspended process after its
+/// process handle has been assigned to a Job Object.
+#[cfg(windows)]
+fn resume_suspended_process(process_id: u32) -> std::io::Result<()> {
+    use std::mem::size_of;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    let thread_id = (|| {
+        let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        if unsafe { Thread32First(snapshot, &mut entry) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let mut primary_thread_id = None;
+        loop {
+            if entry.th32OwnerProcessID == process_id
+                && primary_thread_id.replace(entry.th32ThreadID).is_some()
+            {
+                return Err(std::io::Error::other(
+                    "new suspended process has more than one thread",
+                ));
+            }
+
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            if unsafe { Thread32Next(snapshot, &mut entry) } == 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
+                    return Err(error);
+                }
+                break;
+            }
+        }
+
+        primary_thread_id.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "new suspended process thread was not found",
+            )
+        })
+    })();
+    unsafe { CloseHandle(snapshot) };
+    let thread_id = thread_id?;
+
+    let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread_id) };
+    if thread.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    let previous_suspend_count = unsafe { ResumeThread(thread) };
+    let resume_error = (previous_suspend_count == u32::MAX).then(std::io::Error::last_os_error);
+    unsafe { CloseHandle(thread) };
+
+    if let Some(error) = resume_error {
+        return Err(error);
+    }
+    if previous_suspend_count != 1 {
+        return Err(std::io::Error::other(format!(
+            "expected one initial suspend, got {previous_suspend_count}"
+        )));
+    }
+
+    Ok(())
 }
 
 #[cfg(all(test, windows))]
@@ -198,6 +274,36 @@ mod windows_bash_tests {
             windows_bash_path(Some(path.clone().into_os_string())).unwrap(),
             path
         );
+    }
+
+    #[tokio::test]
+    async fn suspended_process_does_not_run_before_job_assignment() {
+        use super::{resume_suspended_process, WindowsJob};
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        use tokio::process::Command;
+        use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("child-started.txt");
+        let mut command = Command::new("cmd.exe");
+        command
+            .args(["/C", "echo started>child-started.txt"])
+            .current_dir(temp.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command.as_std_mut().creation_flags(CREATE_SUSPENDED);
+
+        let mut child = command.spawn().unwrap();
+        assert!(!marker.exists(), "suspended command ran before assignment");
+
+        let job = WindowsJob::new().unwrap();
+        job.assign(&child).unwrap();
+        resume_suspended_process(child.id().unwrap()).unwrap();
+        assert!(child.wait().await.unwrap().success());
+        drop(job);
+        assert!(marker.is_file(), "resumed command did not run");
     }
 
     async fn assert_git_bash_descendant_is_terminated(cancel: bool) {
@@ -481,17 +587,37 @@ impl BashTool {
         #[cfg(unix)]
         cmd.process_group(0);
 
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+            cmd.as_std_mut().creation_flags(CREATE_SUSPENDED);
+        }
+
+        #[cfg(windows)]
+        let job = WindowsJob::new()?;
+
         // ? распространяет системную ошибку запуска.
         let mut child = cmd.spawn()?;
 
         #[cfg(windows)]
-        let _job = match WindowsJob::assign(&child) {
-            Ok(job) => job,
-            Err(error) => {
+        let _job = {
+            let setup = job.assign(&child).and_then(|()| {
+                let process_id = child.id().ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "suspended Bash process ID was not available",
+                    )
+                })?;
+                resume_suspended_process(process_id)
+            });
+            if let Err(error) = setup {
+                drop(job);
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 return Err(error.into());
             }
+            job
         };
 
         let stdout_buf = Arc::new(Mutex::new(DrainBuf::new()));

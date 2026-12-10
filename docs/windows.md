@@ -62,7 +62,7 @@ the registry `ProductName` string on this host still reported “Windows 10 Pro.
 | Native compile | `cargo check --workspace --locked` | Passed |
 | Clippy | `cargo clippy --workspace --all-targets --locked` | Passed with existing warnings listed below |
 | Release executable | `cargo build --release --locked` | Passed; produced `target\release\shai.exe` |
-| Bash path validation | `cargo test -p shai-core windows_bash_tests --locked` | 3 passed: explicit absolute path, timeout descendant cleanup, cancellation descendant cleanup |
+| Bash path and Job Object startup | `cargo test -p shai-core windows_bash_tests --locked` | 4 passed: explicit absolute path, suspended-start barrier, timeout descendant cleanup, cancellation descendant cleanup |
 | Native path and filesystem | `cargo test -p shai-core test_windows_paths_with_drive_space_and_unicode --locked` | Passed using a drive-rooted temp path with spaces and Unicode in both directory and filename; wrote and read content |
 | Filesystem workflow | `cargo test -p shai-core test_basic_file_operations_workflow --locked` | Passed |
 | Git Bash execution | `cargo test -p shai-core test_bash_tool_execution --locked` | Passed with Git Bash |
@@ -101,18 +101,27 @@ workspace tests were not run unfiltered. No macOS host was available for a
 native macOS build; the manifest retains the prior non-Windows dependency
 selection.
 
-## Process cancellation
+## Process cancellation and Job Object startup
 
 On Unix, the Bash tool continues to use process groups. On Windows, the Bash
-process is assigned to a Job Object configured with
-`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Dropping that handle after completion,
-timeout, or cancellation terminates remaining descendants. Native tests
-confirmed that a background Git Bash `sleep` process is no longer alive after
-both timeout and cancellation.
+process is created with `CREATE_SUSPENDED`; its Job Object is configured with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and assigned before the primary thread is
+resumed. The primary thread is found from a Tool Help thread snapshot; startup
+fails closed unless exactly one process thread is found and enumeration ends
+normally. A native regression launches `cmd.exe` with a marker-file command and
+confirms the marker is absent before assignment and present after resuming.
+This closes the earlier `spawn()` to assignment window: the primary thread
+cannot run Bash code or create descendants before Job membership is in place.
+
+Dropping the Job handle after completion, timeout, or cancellation terminates
+remaining descendants. Native tests confirmed that a background Git Bash
+`sleep` process is no longer alive after both timeout and cancellation.
 
 If Windows denies Job Object configuration or assignment (for example, due to
-host job restrictions), the tool kills the direct child and returns an error
-instead of continuing without the process-tree cleanup guarantee.
+host job restrictions), or suspended-thread lookup/resume fails, the tool
+terminates the suspended process and returns an error instead of continuing
+without the process-tree cleanup guarantee. Job Objects are process lifecycle
+management, not a security sandbox.
 
 ## Current limitations
 
