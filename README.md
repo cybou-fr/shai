@@ -1,5 +1,7 @@
 # SHAI
 
+[Русский учебник по исходному коду и практические руководства](docs/ru/README.md) (ветка `learn`).
+
 shai is a coding agent, your pair programming buddy that lives in the terminal. Written in rust with love <3
 
 ![Shai CLI Screenshot](./docs/assets/shai.png)

@@ -9,6 +9,10 @@
 # reqwest предоставляет HTTP, json и stream; native-tls и openssl
 # с vendored предполагают сборку соответствующих компонентов OpenSSL
 # на поддерживаемых конфигурациях, что влияет на время и инструменты сборки.
+# По VALIDATION.md нативный Windows LLM build остановился на OpenSSL
+# из-за отсутствия Perl. Отдельная fix/windows-native ограничивает
+# прямые vendored-зависимости вне Windows; её итоговая сборка ещё
+# не подтверждена в отчёте. Настройки learn здесь не меняются.
 # Tokio — асинхронный runtime, futures — абстракции Future/Stream,
 # async-stream — построение потоков через yield, async-trait —
 # адаптация async trait для динамического полиморфизма.
