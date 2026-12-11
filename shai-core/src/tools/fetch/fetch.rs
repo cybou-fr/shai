@@ -228,6 +228,7 @@ impl FetchTool {
 #[cfg(test)]
 mod response_tests {
     use super::*;
+    use crate::tools::{Tool, ToolResult};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -295,6 +296,95 @@ mod response_tests {
     }
 
     #[tokio::test]
+    async fn accepts_exact_response_limit_and_rejects_one_byte_over() {
+        for (body_size, accepted) in [(MAX_RESPONSE_BYTES, true), (MAX_RESPONSE_BYTES + 1, false)] {
+            let mut wire =
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    .to_vec();
+            wire.extend_from_slice(format!("{body_size:x}\r\n").as_bytes());
+            wire.resize(wire.len() + body_size, b'x');
+            wire.extend_from_slice(b"\r\n0\r\n\r\n");
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                socket.write_all(&wire).await.unwrap();
+                socket.shutdown().await.unwrap();
+            });
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap()
+                .get(format!("http://{address}"))
+                .send()
+                .await
+                .unwrap();
+            let result = read_response_text(response, MAX_RESPONSE_BYTES).await;
+            server.await.unwrap();
+            if accepted {
+                assert_eq!(result.unwrap().len(), MAX_RESPONSE_BYTES);
+            } else {
+                assert!(result
+                    .unwrap_err()
+                    .contains(&format!("{} byte limit", MAX_RESPONSE_BYTES)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn preserves_invalid_utf8_replacement_and_strips_utf8_bom() {
+        let invalid = local_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n\xff",
+        )
+        .await;
+        assert_eq!(read_response_text(invalid, 1).await.unwrap(), "�");
+
+        let bom = local_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\xef\xbb\xbfx",
+        )
+        .await;
+        assert_eq!(read_response_text(bom, 4).await.unwrap(), "x");
+    }
+
+    #[tokio::test]
+    async fn timeout_during_body_stream_is_reported() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\na")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        });
+
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .unwrap()
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .unwrap();
+        let started = tokio::time::Instant::now();
+        let error = read_response_text(response, 10).await.unwrap_err();
+        assert!(started.elapsed() >= Duration::from_millis(75));
+        assert!(!error.is_empty());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn preserves_declared_response_charset() {
         let response = local_response(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=windows-1252\r\nContent-Length: 1\r\nConnection: close\r\n\r\n\xe9",
@@ -302,5 +392,53 @@ mod response_tests {
         .await;
 
         assert_eq!(read_response_text(response, 1).await.unwrap(), "é");
+    }
+
+    #[tokio::test]
+    async fn preserves_http_error_status_and_response_metadata() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 8192);
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nX-Test-Response: retained\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing",
+                )
+                .await
+                .unwrap();
+            socket.shutdown().await.unwrap();
+        });
+
+        let result = Tool::execute(
+            &FetchTool::new(),
+            FetchToolParams {
+                url: format!("http://{address}"),
+                method: HttpMethod::Get,
+                headers: None,
+                body: None,
+                timeout: 5,
+            },
+            None,
+        )
+        .await;
+        server.await.unwrap();
+
+        let ToolResult::Error { error, metadata } = result else {
+            panic!("expected a typed HTTP error, got {result:?}");
+        };
+        let metadata = metadata.expect("HTTP error metadata");
+        assert!(error.contains("404 Not Found"));
+        assert_eq!(metadata["status_code"], json!(404));
+        assert_eq!(metadata["method"], json!("GET"));
+        assert_eq!(metadata["content_length"], json!(7));
+        assert_eq!(
+            metadata["response_headers"]["x-test-response"],
+            json!("retained")
+        );
     }
 }
