@@ -542,9 +542,11 @@ mod tests {
             unsafe { libc::close(replacement_fd) };
         }
 
+        assert_ne!(unsafe { libc::fcntl(master_fd, libc::F_GETFD) }, -1);
         drop(manager);
 
         // The replacement remains usable, so Drop did not close a stale fd number.
+        assert_ne!(unsafe { libc::fcntl(master_fd, libc::F_GETFD) }, -1);
         let mut replacement = unsafe { UnixStream::from_raw_fd(master_fd) };
         replacement.write_all(b"still open").unwrap();
         let mut bytes = [0; 10];
@@ -621,6 +623,21 @@ mod tests {
             libc::close(master_fd);
             libc::close(slave_fd);
         }
+    }
+
+    #[test]
+    fn ptsname_cstring_preserves_bytes_and_nul_terminator() {
+        let pty = ShaiPtyManager::new().unwrap();
+        let pts_name = unsafe { libc::ptsname(pty.master_fd) };
+        assert!(!pts_name.is_null());
+
+        let borrowed = unsafe { std::ffi::CStr::from_ptr(pts_name) };
+        let source_bytes = borrowed.to_bytes();
+        let owned = borrowed.to_owned();
+
+        assert_eq!(owned.as_bytes(), source_bytes);
+        assert_eq!(owned.as_bytes_with_nul().len(), source_bytes.len() + 1);
+        assert_eq!(owned.as_bytes_with_nul().last(), Some(&0));
     }
 
     #[test]

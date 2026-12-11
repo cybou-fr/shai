@@ -357,10 +357,17 @@ mod windows_bash_tests {
         } else {
             command.await
         };
-        assert!(
-            result.is_err(),
-            "expected timeout/cancellation, got {result:?}"
-        );
+        let error = result.expect_err("expected timeout/cancellation");
+        if cancel {
+            assert_eq!(error.to_string(), "Command was cancelled by user");
+        } else {
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("Command killed after 5 seconds."),
+                "expected timeout error, got {error}"
+            );
+        }
         assert!(pid_file.is_file(), "Bash did not start its child");
 
         let pid = std::fs::read_to_string(&pid_file).unwrap();
