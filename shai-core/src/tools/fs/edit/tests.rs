@@ -501,11 +501,11 @@ async fn test_hash_anchored_multifile_edit() {
     assert!(result.is_success());
     assert_eq!(
         fs::read_to_string(&file_a).unwrap(),
-        "fn foo() -> u32 { 42 }"
+        "fn foo() -> u32 { 42 }\n"
     );
     assert_eq!(
         fs::read_to_string(&file_b).unwrap(),
-        "fn bar() -> u32 { 0 }"
+        "fn bar() -> u32 { 0 }\n"
     );
 }
 
@@ -644,4 +644,62 @@ fn test_verification_config_default() {
     assert!(config.commands.contains_key("rust"));
     assert!(config.commands.contains_key("python"));
     assert!(config.commands.contains_key("go"));
+}
+
+#[test]
+fn hash_replacement_preserves_line_endings() {
+    let tool = EditTool::new(Arc::new(FsOperationLog::new()));
+    let hash = crate::tools::fs::hash::compute_line_hash("target");
+
+    for (input, expected) in [
+        ("before\r\ntarget\r\nafter\r\n", "before\r\nnew\r\nline\r\nafter\r\n"),
+        ("before\ntarget\nafter\n", "before\nnew\nline\nafter\n"),
+        ("before\r\ntarget\nafter\r\n", "before\r\nnew\nline\nafter\r\n"),
+        ("before\r\ntarget", "before\r\nnew\r\nline"),
+        ("target", "new\nline"),
+    ] {
+        let (output, count) = tool
+            .perform_edit_on_content(input, "", "new\nline", false, Some(&hash), None)
+            .unwrap();
+        assert_eq!(output, expected);
+        assert_eq!(count, 1);
+    }
+}
+
+#[test]
+fn hash_insertion_preserves_line_endings() {
+    let tool = EditTool::new(Arc::new(FsOperationLog::new()));
+    let hash = crate::tools::fs::hash::compute_line_hash("target");
+
+    for (input, expected) in [
+        ("target\r\nafter\n", "target\r\nnew\r\nline\r\nafter\n"),
+        ("target\n", "target\nnew\nline\n"),
+        ("before\r\ntarget", "before\r\ntarget\r\nnew\r\nline"),
+        ("target", "target\nnew\nline"),
+    ] {
+        let (output, count) = tool
+            .perform_edit_on_content(input, "", "new\nline", false, None, Some(&hash))
+            .unwrap();
+        assert_eq!(output, expected);
+        assert_eq!(count, 1);
+    }
+}
+
+#[test]
+fn hash_replacement_all_preserves_mixed_delimiters() {
+    let tool = EditTool::new(Arc::new(FsOperationLog::new()));
+    let hash = crate::tools::fs::hash::compute_line_hash("target");
+    let (output, count) = tool
+        .perform_edit_on_content(
+            "target\r\ntarget\ntarget",
+            "",
+            "changed",
+            true,
+            Some(&hash),
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(output, "changed\r\nchanged\nchanged");
+    assert_eq!(count, 3);
 }

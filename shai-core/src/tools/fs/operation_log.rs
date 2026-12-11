@@ -17,8 +17,9 @@
 //! Фигурные скобки ограничивают lifetime локального guard: после выхода
 //! из блока блокировка освобождается. Три коллекции имеют отдельные
 //! блокировки, поэтому журнал и индексы не образуют единую транзакцию.
-//! Write записывается в operations, но здесь не добавляется в edited_files:
-//! проверку после записи нужно рассматривать отдельно.
+//! Успешные Write, Edit и MultiEdit добавляют путь в очередь верификации.
+//! Проверка contains под write guard исключает повторы текстового пути
+//! в одном пакете, сохраняя порядок первого изменения.
 //!
 //! validate_edit_permission проверяет, встречался ли именно переданный
 //! текстовый путь в read_files. Это требование «сначала прочитай», а не
@@ -106,11 +107,14 @@ impl FsOperationLog {
         if operation_type == FsOperationType::Read {
             let mut read_files = self.read_files.write().await;
             read_files.insert(file_path);
-        } else if operation_type == FsOperationType::Edit
-            || operation_type == FsOperationType::MultiEdit
-        {
+        } else if matches!(
+            operation_type,
+            FsOperationType::Write | FsOperationType::Edit | FsOperationType::MultiEdit
+        ) {
             let mut edited = self.edited_files.write().await;
-            edited.push(file_path);
+            if !edited.contains(&file_path) {
+                edited.push(file_path);
+            }
         }
     }
 
@@ -301,6 +305,24 @@ mod tests {
         assert_eq!(summary.write_count, 1);
         assert_eq!(summary.multiedit_count, 1);
         assert_eq!(summary.unique_files_read, 1);
+    }
+
+    #[tokio::test]
+    async fn verification_queue_tracks_each_changed_file_once() {
+        let log = FsOperationLog::new();
+        log.log_operation(FsOperationType::Read, "read.rs".into()).await;
+        log.log_operation(FsOperationType::Write, "new.rs".into()).await;
+        log.log_operation(FsOperationType::Edit, "new.rs".into()).await;
+        log.log_operation(FsOperationType::MultiEdit, "other.rs".into()).await;
+
+        assert_eq!(
+            log.drain_edited_files().await,
+            vec!["new.rs".to_string(), "other.rs".to_string()]
+        );
+        assert!(log.drain_edited_files().await.is_empty());
+
+        log.log_operation(FsOperationType::Write, "new.rs".into()).await;
+        assert_eq!(log.drain_edited_files().await, vec!["new.rs".to_string()]);
     }
 
     #[tokio::test]
