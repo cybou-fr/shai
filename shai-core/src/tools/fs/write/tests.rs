@@ -29,7 +29,7 @@ async fn test_write_new_file() {
     let file_path = dir.path().join("new_file.txt");
 
     let log = Arc::new(FsOperationLog::new());
-    let tool = WriteTool::new(log);
+    let tool = WriteTool::new(log.clone());
     let params = WriteToolParams {
         files: vec![WriteFileSpec {
             path: file_path.to_string_lossy().to_string(),
@@ -42,6 +42,10 @@ async fn test_write_new_file() {
 
     let content = fs::read_to_string(&file_path).unwrap();
     assert_eq!(content, "Hello, World!");
+    assert_eq!(
+        log.drain_edited_files().await,
+        vec![file_path.to_string_lossy().into_owned()]
+    );
 }
 
 #[tokio::test]
@@ -78,4 +82,28 @@ async fn test_write_empty_params() {
     let params = WriteToolParams { files: vec![] };
     let result = tool.execute(params, None).await;
     assert!(result.is_error());
+}
+
+#[tokio::test]
+async fn failed_write_is_not_queued_for_verification() {
+    let dir = tempdir().unwrap();
+    let file_path = dir.path().join("parent");
+    fs::write(&file_path, "not a directory").unwrap();
+
+    let log = Arc::new(FsOperationLog::new());
+    let tool = WriteTool::new(log.clone());
+    let result = tool
+        .execute(
+            WriteToolParams {
+                files: vec![WriteFileSpec {
+                    path: file_path.join("child.rs").to_string_lossy().into_owned(),
+                    content: "fn main() {}".to_string(),
+                }],
+            },
+            None,
+        )
+        .await;
+
+    assert!(result.is_error());
+    assert!(log.drain_edited_files().await.is_empty());
 }
