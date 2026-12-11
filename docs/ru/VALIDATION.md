@@ -347,17 +347,32 @@ The Unix handle check and recursive path removal are not atomic as a pair; a con
 
 Updated branch commits:
 
-| Branch | Final local SHA | Focused tests | Decision |
+| Branch | Local SHA до DCO finalization | Focused tests | Decision |
 |---|---|---:|---|
 | `fix/benchmark-fixture-cleanup` | `bff85fbf3399dd05e04916e6289a0f06a6523e89` | 6 passed; replacement red on prior SHA | **GO**, with non-Unix cleanup disabled and Unix TOCTOU limit documented |
 | `fix/edit-line-endings` | `5987cba873eaafcae2e6ac2f984fd652ea82d773` | 25 passed | **GO** |
 | `fix/verify-written-files` | `340aaec269557a9cf4b7a061c376edd57abaf713` | 10 passed | **GO** |
 | `fix/fetch-response-limit` | `2569a0ab0fa05890d1a194c96b073e306241dd6f` | 10 passed | **GO**, with fixed 1 MiB limit documented |
 
-Каждый новый remediation commit оставлен без `Signed-off-by`; DCO trailers не добавлялись без подтверждения автора. Их следует получить перед upstream submission. Windows Clippy на независимых branches, основанных непосредственно на `main`, не является валидным cross-platform check: эта база не содержит интегрированного Windows manifest fix и MSVC показывает отсутствующие зависимости, находящиеся под `cfg(unix)` в upstream manifest. Валидация integrated `learn` на MSVC будет записана после переноса remediation commits. `main`, опубликованные PR #165–#173 и посторонние contribution refs не изменялись; PR не создавался.
+На момент записи предыдущего раздела новые remediation commits оставались без `Signed-off-by`; авторское подтверждение ещё не было получено. Windows Clippy на независимых branches, основанных непосредственно на `main`, не является валидным cross-platform check: эта база не содержит интегрированного Windows manifest fix и MSVC показывает отсутствующие зависимости, находящиеся под `cfg(unix)` в upstream manifest. Валидация integrated `learn` на MSVC записана выше. `main`, опубликованные PR #165–#173 и посторонние contribution refs не изменялись; PR не создавался.
 
 После переноса интегрированная `learn` достигла локального SHA `09f8bedb70590db8608f12a614e05ddb0363e756`. В Windows 11 x64/MSVC `cargo check --workspace --locked`, `cargo test -p shai-core --no-run --locked`, `cargo check -p shai-core --example measurement_harness --locked` и `cargo clippy --workspace --all-targets --locked` завершились exit 0. В `--no-run` собран один `shai-core` test executable; тесты provider-контакта не исполнялись. Windows focused filters прошли: edit 25, write 9 (Unix verifier-consumer test неприменим), Fetch 10; Unix-only fixture tests на Windows не запускались.
 
 В WSL2 интегрированная ветка прошла `cargo check --workspace --locked` (exit 0) и четыре явных focused filters: fixture 6, edit 25, write 10, Fetch 10 — всего **51 passed, 0 failed**. Все команды использовали `--locked`; `Cargo.lock` не менялся. Workspace tests целиком не запускались. Исправленные ветки после remediation прошли `cargo fmt --all -- --check` и `cargo clippy -p shai-core --all-targets --locked` (каждая exit 0); интегрированная `learn` прошла Windows workspace Clippy (exit 0, только существующие warnings). На Windows-windows-only проверка fixture ограничена компиляцией fallback: автоматическое удаление намеренно отключено на non-Unix.
 
-Remediation и merge commits пока только локальные: DCO sign-off для новых commits ожидает явного подтверждения автора, поэтому их не отправляли на remote. `main` остался `ba31c76b072fd41d6eb519d8a2b73395c197f25b`; published PR #165–#173 и unrelated contribution refs не менялись. Полная provider-contacting или workspace test suite не запускалась.
+До DCO finalization remediation и merge commits были только локальными. `main` остался `ba31c76b072fd41d6eb519d8a2b73395c197f25b`; published PR #165–#173 и unrelated contribution refs не менялись. Полная provider-contacting или workspace test suite не запускалась.
+
+## DCO finalization — 11 декабря 2026 г.
+
+Автор подтвердил право внести все четыре Phase II фикса в SHAI под Apache 2.0. Использована Git identity `Stanislav Saveliev <ioustamora@gmail.com>`, совпадающая с предыдущими подписанными contributions. Перед переписыванием branch refs были получены командой `git fetch origin`; все исходные fix branches были чистыми. Их pre-signing tree IDs были записаны и после добавления trailers совпали побайтно на уровне Git tree. Ни код, ни файлы документации в этих branch trees не менялись при DCO rebase; сохранены исходные subject и body сообщений. Каждый commit после `origin/main` теперь содержит ровно соответствующий `Signed-off-by` trailer.
+
+| Branch | Remote tip до публикации | Signed final SHA | Signed commits | Source tree до/после |
+|---|---|---|---:|---|
+| `fix/benchmark-fixture-cleanup` | `299f62a75e837e366380dc4e6c9a49234b49b436` | `5e3ecc807f74f8f6bf44f4eff8ce2ec17d3d6eea` | 3 | `3f1475d691e21d218cca7b3a5ce86caad65ba7a1` |
+| `fix/edit-line-endings` | `287a5786c85d23660706b754594e60445bae2662` | `387059636907de2aabf4e704f64b0a122dabb9ec` | 2 | `13e75167c71bba1b704e15b31771ffc31ff8ce8e` |
+| `fix/verify-written-files` | `7066212aa21b1972b8ad7b1c551928f310cf3842` | `17020f17a14ca6d24ffe4f025854827f357c2f8e` | 3 | `fc8f01c9e55168f0d34a7545d55ff5e1d80d3e48` |
+| `fix/fetch-response-limit` | `5a95cfcc547f4cd424c7fb9fcf492ed6527170fa` | `4a3d1ff159f55254690ff96eecf2e2e53367f4d3` | 2 | `51e562ad1b2b3a6d2e015b41edbaea20e1bbd9dd` |
+
+For each branch, `git merge-base --is-ancestor origin/main <branch>` returned 0 before signing and again after rebase. `cargo fmt --all -- --check` returned 0 on all four final signed branches. Regressions were not rerun because the branch tree IDs are identical to the already validated source trees. The four signed histories were recorded in local `learn` using `ours` merges; the merge trees match `learn` at `2cd090c47a096087cc1dfa24f9318c9462a22986` (`7fabd1aaa0df51e893c38f5c43ed0852bb25e92f`), so these metadata-only merges did not alter validated code or Russian educational documentation. The learn commit before this report update is `120aa4a56fbbf62e009413ff87290c4b99936cd9`.
+
+Remote branch refs still point to the unsigned tips in the table. Replacing those commit IDs requires a non-fast-forward update. No force-push was performed because explicit force-push authorization was not given. The signed branch histories and learn integration are ready locally for publication. Technical submission decision: **GO** for all four contributions. Remote publication remains pending the required branch-ref update. Existing limitations remain: fixture cleanup is deliberately unsupported on non-Unix and Unix identity-check/removal is not atomic; Fetch rejects responses over 1 MiB.
