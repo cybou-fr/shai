@@ -253,10 +253,14 @@ mod tests {
     #[tokio::test]
     async fn verification_queue_tracks_each_changed_file_once() {
         let log = FsOperationLog::new();
-        log.log_operation(FsOperationType::Read, "read.rs".into()).await;
-        log.log_operation(FsOperationType::Write, "new.rs".into()).await;
-        log.log_operation(FsOperationType::Edit, "new.rs".into()).await;
-        log.log_operation(FsOperationType::MultiEdit, "other.rs".into()).await;
+        log.log_operation(FsOperationType::Read, "read.rs".into())
+            .await;
+        log.log_operation(FsOperationType::Write, "new.rs".into())
+            .await;
+        log.log_operation(FsOperationType::Edit, "new.rs".into())
+            .await;
+        log.log_operation(FsOperationType::MultiEdit, "other.rs".into())
+            .await;
 
         assert_eq!(
             log.drain_edited_files().await,
@@ -264,7 +268,8 @@ mod tests {
         );
         assert!(log.drain_edited_files().await.is_empty());
 
-        log.log_operation(FsOperationType::Write, "new.rs".into()).await;
+        log.log_operation(FsOperationType::Write, "new.rs".into())
+            .await;
         assert_eq!(log.drain_edited_files().await, vec!["new.rs".to_string()]);
     }
 
