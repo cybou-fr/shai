@@ -45,6 +45,16 @@ Each benchmark is defined as a JSON file:
 | `setup` | Optional shell command to prepare a fixture directory |
 | `verify` | List of commands to run after the agent completes; all must exit 0 to pass |
 
+### Fixture cleanup
+
+The harness creates a new fixture directory for setup commands. An explicit
+`--output-dir` must not already exist. Setup may select a nested working
+directory, but its canonical path must remain inside the fixture. On a
+successful run, `--clean` removes the newly created fixture root, not an
+arbitrary directory selected by setup. If the harness returns an error before
+cleanup, the fixture is retained for inspection. Setup commands must still
+be trusted; this is not a sandbox.
+
 ## Environment Variables
 
 | Variable | Default | Description |

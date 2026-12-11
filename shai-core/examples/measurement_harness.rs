@@ -42,27 +42,22 @@
 //! удаление, --output-dir потребляет следующий аргумент,
 //! остальные записываются как путь сценария. Неизвестные флаги
 //! не отклоняются отдельно, несколько путей заменяют друг друга.
-//! setup_fixture_with_cwd создаёт заданный каталог либо имя
-//! shai-harness-<timestamp> с секундной точностью. Это не TempDir:
-//! каталог может уже существовать.
-//! Command::new("sh").arg("-c") передаёт setup как shell-программу
-//! с добавленным && pwd. Выполнение происходит с полномочиями
-//! процесса и не ограничено каталогом fixture.
-//! Используйте только доверенные сценарии и изолированное
-//! окружение; setup/verify — исполняемая конфигурация.
-//! output() синхронно собирает весь stdout/stderr, тайм-аут
-//! или лимит размера не задан.
-//! Весь stdout.trim() трактуется как путь, хотя setup может
-//! выводить дополнительные строки. Абсолютный путь определяется
-//! по началу '/', а не общим Path::is_absolute.
-//! Нет проверки нахождения полученного CWD внутри fixture.
+//! setup_fixture_with_cwd создаёт новый каталог (явный путь или UUID).
+//! Существующий каталог не считается собственностью harness.
+//! Setup выполняется через sh; его вывод направляется в stderr,
+//! stdout содержит физический путь, полученный command pwd -P.
+//! Канонизация и starts_with проверяют, что рабочий каталог находится
+//! внутри созданной fixture. Это проверка пути, а не sandbox.
+//! Используйте доверенные сценарии и изолированное окружение;
+//! setup/verify — исполняемая конфигурация. output() всё ещё
+//! синхронно собирает stdout/stderr без лимита размера и времени.
 //!
 //! main меняет рабочий каталог всего процесса. Если setup нет,
 //! fixture отсутствует и --output-dir не создаёт её сам по себе.
 //! При наличии fixture .gitignore перезаписывается, выполняются
 //! git init, add -A и baseline commit. Ошибки init/add
 //! игнорируются, статус commit лишь выводится.
-//! Путь из setup может указать существующий проект.
+//! Setup может выбрать вложенный каталог внутри созданной fixture.
 //! inject_context копирует AGENTS.md и SKILL.md из каталога
 //! пакета, определённого env!("CARGO_MANIFEST_DIR") при сборке.
 //! Контекст внедряется после baseline, поэтому может влиять
@@ -140,12 +135,10 @@
 //! но не success его exit status перед записью diff.patch.
 //! session.log содержит цель, метрики, проверки и полный JSON,
 //! включая потенциально чувствительный вывод.
-//! --clean удаляет возвращённый рабочий каталог через
-//! remove_dir_all, игнорируя ошибку. Поскольку принадлежность
-//! каталога fixture не доказана, очистка требует особой осторожности.
-//! Это может затронуть предоставленный пользователем каталог;
-//! тестовый стенд следует запускать только в предназначенной
-//! для него изолированной среде.
+//! --clean возвращает CWD процесса к исходному каталогу, проверяет
+//! корень fixture и удаляет именно этот вновь созданный каталог.
+//! Ошибка очистки передаётся вызывающему. Это не защита от
+//! произвольной shell-команды или враждебной замены каталогов.
 //!
 //! Для корректного сравнения нужно фиксировать конфигурацию,
 //! изолировать сценарии, подтверждать доставку событий,
@@ -332,7 +325,7 @@ fn parse_args() -> (String, bool, Option<String>) {
         eprintln!("Options:");
         eprintln!("  --clean             Remove fixture directory after run (default: keep)");
         eprintln!(
-            "  --output-dir <dir>  Use <dir> as the fixture directory instead of generating one"
+            "  --output-dir <dir>  Create a new fixture at <dir> (must not exist)"
         );
         eprintln!();
         eprintln!("Script format:");
@@ -372,26 +365,33 @@ fn parse_args() -> (String, bool, Option<String>) {
     (script_path, clean, output_dir)
 }
 
+struct Fixture {
+    root: PathBuf,
+    working_dir: PathBuf,
+}
+
 fn setup_fixture_with_cwd(
     setup_cmd: &str,
     output_dir: Option<&str>,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let fixture_dir = if let Some(dir) = output_dir {
-        PathBuf::from(dir)
-    } else {
-        let ts = Utc::now().timestamp();
-        PathBuf::from(format!("shai-harness-{}", ts))
-    };
+) -> Result<Fixture, Box<dyn std::error::Error>> {
+    let root = output_dir.map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(format!("shai-harness-{}", uuid::Uuid::new_v4()))
+    });
 
-    fs::create_dir_all(&fixture_dir)?;
-    eprintln!("░ Fixture: {}", fixture_dir.display());
+    if let Some(parent) = root.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    // Never claim ownership of a directory that already exists.
+    fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    eprintln!("░ Fixture: {}", root.display());
 
-    // Исполняемый setup доверенного сценария; не граница песочницы.
-    let cmd_with_pwd = format!("{} && pwd", setup_cmd);
+    // Keep setup output separate from the final working directory.
+    let cmd_with_pwd = format!("{{\n{}\n}} >&2 && command pwd -P", setup_cmd);
     let output = Command::new("sh")
         .arg("-c")
         .arg(&cmd_with_pwd)
-        .current_dir(&fixture_dir)
+        .current_dir(&root)
         .output()
         .map_err(|e| format!("Failed to run setup: {}", e))?;
 
@@ -408,18 +408,30 @@ fn setup_fixture_with_cwd(
         .into());
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    // Весь stdout трактуется как путь, не только последняя строка.
-    let cwd_str = stdout.trim().to_string();
-
-    let working_dir = if cwd_str.starts_with('/') {
-        PathBuf::from(cwd_str)
-    } else {
-        fixture_dir.join(cwd_str)
-    };
+    let stdout = String::from_utf8(output.stdout)?;
+    let cwd = stdout.strip_suffix('\n').unwrap_or(&stdout);
+    let working_dir = PathBuf::from(cwd);
+    if !working_dir.is_absolute() {
+        return Err("Setup did not return an absolute working directory".into());
+    }
+    let working_dir = working_dir.canonicalize()?;
+    if !working_dir.is_dir() || !working_dir.starts_with(&root) {
+        return Err("Setup working directory is outside the fixture".into());
+    }
 
     eprintln!("░ Working dir: {}", working_dir.display());
-    Ok(working_dir)
+    Ok(Fixture { root, working_dir })
+}
+
+fn cleanup_fixture(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
+    // Refuse to follow a replacement symlink or a changed canonical path.
+    if !fs::symlink_metadata(&fixture.root)?.is_dir()
+        || fixture.root.canonicalize()? != fixture.root
+    {
+        return Err("Fixture directory changed before cleanup".into());
+    }
+    fs::remove_dir_all(&fixture.root)?;
+    Ok(())
 }
 
 fn run_verification(
@@ -546,11 +558,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .unwrap_or_else(|| "unknown".to_string());
 
-    let fixture_dir = if let Some(ref cmd) = setup_cmd {
+    let original_cwd = std::env::current_dir()?;
+    let fixture = if let Some(ref cmd) = setup_cmd {
         Some(setup_fixture_with_cwd(cmd, output_dir.as_deref())?)
     } else {
         None
     };
+    let fixture_dir = fixture.as_ref().map(|fixture| fixture.working_dir.clone());
 
     if let Some(ref working_dir) = fixture_dir {
         // CWD относится ко всему процессу.
@@ -874,15 +888,85 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("░ Session log written to session.log");
     }
 
-    if let Some(ref dir) = fixture_dir {
+    if let Some(ref fixture) = fixture {
         if clean {
-            eprintln!("░ Cleaning fixture: {}", dir.display());
-            // Очистка требует доверенного, предназначенного для теста каталога.
-            let _ = fs::remove_dir_all(dir);
+            std::env::set_current_dir(&original_cwd)?;
+            eprintln!("░ Cleaning fixture: {}", fixture.root.display());
+            cleanup_fixture(fixture)?;
         } else {
-            eprintln!("░ Fixture kept: {}", dir.display());
+            eprintln!("░ Fixture kept: {}", fixture.root.display());
         }
     }
 
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod fixture_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn setup_and_cleanup_use_owned_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("fixture with spaces");
+        let fixture = setup_fixture_with_cwd(
+            "echo setup-output && mkdir nested && cd nested",
+            Some(root.to_str().unwrap()),
+        )
+        .unwrap();
+
+        assert_eq!(fixture.root, root.canonicalize().unwrap());
+        assert_eq!(fixture.working_dir, fixture.root.join("nested"));
+        fs::write(fixture.root.join("root-marker"), "fixture").unwrap();
+
+        cleanup_fixture(&fixture).unwrap();
+        assert!(!root.exists());
+        assert!(temp.path().exists());
+    }
+
+    #[test]
+    fn existing_output_directory_is_not_claimed() {
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("keep");
+        fs::write(&marker, "original").unwrap();
+
+        assert!(setup_fixture_with_cwd("true", temp.path().to_str()).is_err());
+        assert_eq!(fs::read_to_string(marker).unwrap(), "original");
+    }
+
+    #[test]
+    fn setup_cannot_select_directory_outside_fixture() {
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("keep");
+        fs::write(&marker, "original").unwrap();
+        let root = temp.path().join("fixture");
+
+        assert!(setup_fixture_with_cwd("cd ..", root.to_str()).is_err());
+        assert_eq!(fs::read_to_string(marker).unwrap(), "original");
+    }
+
+    #[test]
+    fn setup_cannot_select_symlink_outside_fixture() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("fixture");
+        assert!(
+            setup_fixture_with_cwd("ln -s .. outside && cd outside", root.to_str()).is_err()
+        );
+    }
+
+    #[test]
+    fn cleanup_rejects_replaced_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("fixture");
+        let fixture = setup_fixture_with_cwd("true", root.to_str()).unwrap();
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), "original").unwrap();
+        fs::remove_dir(&root).unwrap();
+        symlink(&outside, &root).unwrap();
+
+        assert!(cleanup_fixture(&fixture).is_err());
+        assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "original");
+    }
 }
