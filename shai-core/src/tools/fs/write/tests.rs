@@ -107,3 +107,68 @@ async fn failed_write_is_not_queued_for_verification() {
     assert!(result.is_error());
     assert!(log.drain_edited_files().await.is_empty());
 }
+
+#[tokio::test]
+async fn overwritten_file_is_queued_again() {
+    let dir = tempdir().unwrap();
+    let file_path = dir.path().join("source.rs");
+    let path = file_path.to_string_lossy().into_owned();
+    fs::write(&file_path, "original").unwrap();
+
+    let log = Arc::new(FsOperationLog::new());
+    log.log_operation(crate::tools::FsOperationType::Read, path.clone())
+        .await;
+    let tool = WriteTool::new(log.clone());
+    let result = tool
+        .execute(
+            WriteToolParams {
+                files: vec![WriteFileSpec {
+                    path: path.clone(),
+                    content: "updated".to_string(),
+                }],
+            },
+            None,
+        )
+        .await;
+
+    assert!(result.is_success());
+    assert_eq!(fs::read_to_string(file_path).unwrap(), "updated");
+    assert_eq!(log.drain_edited_files().await, vec![path]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn written_source_reaches_verification() {
+    use crate::config::agent::VerificationConfig;
+    use crate::tools::fs::verification::run_verification;
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("source.rs");
+    let log = Arc::new(FsOperationLog::new());
+    let tool = WriteTool::new(log.clone());
+    let result = tool
+        .execute(
+            WriteToolParams {
+                files: vec![WriteFileSpec {
+                    path: path.to_string_lossy().into_owned(),
+                    content: "verification-marker".to_string(),
+                }],
+            },
+            None,
+        )
+        .await;
+    assert!(result.is_success());
+
+    let config = VerificationConfig {
+        enabled: true,
+        timeout_secs: 5,
+        commands: std::collections::HashMap::from([(
+            "rust".to_string(),
+            vec!["cat".to_string(), "{files}".to_string()],
+        )]),
+    };
+    let diagnostics = run_verification(&log.drain_edited_files().await, &None, &config)
+        .await
+        .expect("written source must reach the verifier");
+    assert!(diagnostics.contains("verification-marker"));
+}
