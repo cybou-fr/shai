@@ -200,3 +200,14 @@ LM Studio не был проверен доступным локальным mod
 Следующая проверка закрыла два NO-GO выше: `fix/pty-cstring` получил тест реального `ptsname` на сохранение байтов и NUL-терминатора; `fix/pty-fd-lifecycle` получил воспроизведение старого stale-close на чистом `main` в дочернем test process и проверку `fcntl` до создания `UnixStream`. Structured Output и Anthropic retry tests находятся в отдельных ветках. Windows cancellation test теперь требует точную ошибку, а suspended test child очищается при ошибке назначения/возобновления.
 
 Все одиннадцать текущих branch tips имеют DCO sign-off и являются потомками upstream `main`; пять обоснованных follow-up commits отправлены fast-forward. Итоговые SHA и команды с результатами записаны в [коротком английском отчёте](../CONTRIBUTION_VALIDATION.md). `main` и шесть остальных contribution refs не изменялись.
+
+## Вторая фаза — 11 декабря 2026 г.
+
+Новые ветки подготовлены от upstream `ba31c76` и интегрированы с русскими комментариями. Нативные сборки, rustfmt, Clippy и регрессионные прогоны новых изменений ещё не выполнялись.
+
+- `fix/benchmark-fixture-cleanup` — `299f62a75e837e366380dc4e6c9a49234b49b436`: `cargo test -p shai-core --example measurement_harness fixture_tests --locked` (WSL2).
+- `fix/edit-line-endings` — `287a5786c85d23660706b754594e60445bae2662`: `cargo test -p shai-core tools::fs::edit::tests --locked`.
+- `fix/verify-written-files` — `7066212aa21b1972b8ad7b1c551928f310cf3842`: `cargo test -p shai-core tools::fs::operation_log::tests --locked` и `cargo test -p shai-core tools::fs::write::tests --locked`.
+- `fix/fetch-response-limit` — `5a95cfcc547f4cd424c7fb9fcf492ed6527170fa`: `cargo test -p shai-core tools::fetch --locked` (только loopback).
+
+Проверить red/green на отдельных ветках, затем интеграцию learn в WSL2 и MSVC. Не выполнять нефильтрованные тесты с реальными провайдерами. Независимые новые коммиты ожидают подтверждения DCO для новых contributions; старые опубликованные PR не менялись.
