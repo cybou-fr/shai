@@ -166,6 +166,56 @@ async fn overwritten_file_is_queued_again() {
     assert_eq!(log.drain_edited_files().await, vec![path]);
 }
 
+#[tokio::test]
+async fn preview_does_not_write_or_queue_files() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("preview.rs");
+    let log = Arc::new(FsOperationLog::new());
+    let tool = WriteTool::new(log.clone());
+    let result = tool
+        .execute_preview(WriteToolParams {
+            files: vec![WriteFileSpec {
+                path: path.to_string_lossy().into_owned(),
+                content: "preview only".to_string(),
+            }],
+        })
+        .await;
+
+    assert!(result.is_some());
+    assert!(!path.exists());
+    assert!(log.drain_edited_files().await.is_empty());
+}
+
+#[tokio::test]
+async fn duplicate_write_paths_leave_last_content_and_single_verification_entry() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("same.rs");
+    let path = path.to_string_lossy().into_owned();
+    let log = Arc::new(FsOperationLog::new());
+    let tool = WriteTool::new(log.clone());
+    let result = tool
+        .execute(
+            WriteToolParams {
+                files: vec![
+                    WriteFileSpec {
+                        path: path.clone(),
+                        content: "first".to_string(),
+                    },
+                    WriteFileSpec {
+                        path: path.clone(),
+                        content: "last".to_string(),
+                    },
+                ],
+            },
+            None,
+        )
+        .await;
+
+    assert!(result.is_success());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "last");
+    assert_eq!(log.drain_edited_files().await, vec![path]);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn written_source_reaches_verification() {
