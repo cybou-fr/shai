@@ -811,7 +811,6 @@ mod completion_validation_tests {
             "LLM response contains no choices"
         );
     }
-
 }
 
 #[cfg(test)]

@@ -652,9 +652,15 @@ fn hash_replacement_preserves_line_endings() {
     let hash = crate::tools::fs::hash::compute_line_hash("target");
 
     for (input, expected) in [
-        ("before\r\ntarget\r\nafter\r\n", "before\r\nnew\r\nline\r\nafter\r\n"),
+        (
+            "before\r\ntarget\r\nafter\r\n",
+            "before\r\nnew\r\nline\r\nafter\r\n",
+        ),
         ("before\ntarget\nafter\n", "before\nnew\nline\nafter\n"),
-        ("before\r\ntarget\nafter\r\n", "before\r\nnew\nline\nafter\r\n"),
+        (
+            "before\r\ntarget\nafter\r\n",
+            "before\r\nnew\nline\nafter\r\n",
+        ),
         ("before\r\ntarget", "before\r\nnew\r\nline"),
         ("target", "new\nline"),
     ] {

@@ -324,9 +324,7 @@ fn parse_args() -> (String, bool, Option<String>) {
         eprintln!();
         eprintln!("Options:");
         eprintln!("  --clean             Remove fixture directory after run (default: keep)");
-        eprintln!(
-            "  --output-dir <dir>  Create a new fixture at <dir> (must not exist)"
-        );
+        eprintln!("  --output-dir <dir>  Create a new fixture at <dir> (must not exist)");
         eprintln!();
         eprintln!("Script format:");
         eprintln!("  {{");
@@ -374,9 +372,9 @@ fn setup_fixture_with_cwd(
     setup_cmd: &str,
     output_dir: Option<&str>,
 ) -> Result<Fixture, Box<dyn std::error::Error>> {
-    let root = output_dir.map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(format!("shai-harness-{}", uuid::Uuid::new_v4()))
-    });
+    let root = output_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("shai-harness-{}", uuid::Uuid::new_v4())));
 
     if let Some(parent) = root.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
@@ -950,9 +948,7 @@ mod fixture_tests {
     fn setup_cannot_select_symlink_outside_fixture() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("fixture");
-        assert!(
-            setup_fixture_with_cwd("ln -s .. outside && cd outside", root.to_str()).is_err()
-        );
+        assert!(setup_fixture_with_cwd("ln -s .. outside && cd outside", root.to_str()).is_err());
     }
 
     #[test]
@@ -967,6 +963,9 @@ mod fixture_tests {
         symlink(&outside, &root).unwrap();
 
         assert!(cleanup_fixture(&fixture).is_err());
-        assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "original");
+        assert_eq!(
+            fs::read_to_string(outside.join("keep")).unwrap(),
+            "original"
+        );
     }
 }

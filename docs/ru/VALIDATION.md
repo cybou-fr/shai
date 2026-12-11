@@ -203,11 +203,155 @@ LM Studio не был проверен доступным локальным mod
 
 ## Вторая фаза — 11 декабря 2026 г.
 
-Новые ветки подготовлены от upstream `ba31c76` и интегрированы с русскими комментариями. Нативные сборки, rustfmt, Clippy и регрессионные прогоны новых изменений ещё не выполнялись.
+Обновлённые refs получены командой `git fetch --all --prune`. `main` остался на `ba31c76b072fd41d6eb519d8a2b73395c197f25b`; `learn` на проверенной исходной ревизии `3c682777ff4ae362496a4020236eeaec418aa0c1`. Все четыре Phase II branch tips присутствуют в истории `learn`:
 
-- `fix/benchmark-fixture-cleanup` — `299f62a75e837e366380dc4e6c9a49234b49b436`: `cargo test -p shai-core --example measurement_harness fixture_tests --locked` (WSL2).
-- `fix/edit-line-endings` — `287a5786c85d23660706b754594e60445bae2662`: `cargo test -p shai-core tools::fs::edit::tests --locked`.
-- `fix/verify-written-files` — `7066212aa21b1972b8ad7b1c551928f310cf3842`: `cargo test -p shai-core tools::fs::operation_log::tests --locked` и `cargo test -p shai-core tools::fs::write::tests --locked`.
-- `fix/fetch-response-limit` — `5a95cfcc547f4cd424c7fb9fcf492ed6527170fa`: `cargo test -p shai-core tools::fetch --locked` (только loopback).
+| Contribution | Проверенный branch tip | Фокусный результат Linux WSL2 | Фокусный результат Windows MSVC |
+|---|---|---:|---:|
+| `fix/benchmark-fixture-cleanup` | `299f62a75e837e366380dc4e6c9a49234b49b436` | 5 passed | Тест Unix-only: 0 собранных тестов |
+| `fix/edit-line-endings` | `287a5786c85d23660706b754594e60445bae2662` | 24 passed | 24 passed |
+| `fix/verify-written-files` | `7066212aa21b1972b8ad7b1c551928f310cf3842` | operation log 6 + write 8 passed | operation log 6 + write 7 passed |
+| `fix/fetch-response-limit` | `5a95cfcc547f4cd424c7fb9fcf492ed6527170fa` | 6 passed | 6 passed |
 
-Проверить red/green на отдельных ветках, затем интеграцию learn в WSL2 и MSVC. Не выполнять нефильтрованные тесты с реальными провайдерами. Независимые новые коммиты ожидают подтверждения DCO для новых contributions; старые опубликованные PR не менялись.
+Linux среда: Ubuntu 26.04 в WSL2, Rust 1.96.0. Windows: Windows 11 x64, stable Rust 1.100.0, `x86_64-pc-windows-msvc`. Все проверки ниже использовали `--locked`; `Cargo.lock` не менялся.
+
+### Workspace checks
+
+На обеих платформах прошли `cargo fmt --all -- --check`, `cargo check --workspace --locked` и `cargo clippy --workspace --all-targets --locked` (Clippy exit code 0). Сначала Windows `fmt --check` нашёл rustfmt differences в пяти затронутых Rust-файлах; `cargo fmt --all` применил только форматирование, после чего проверка прошла. Clippy сообщил прежние предупреждения в русских rustdoc и deprecated `ratatui::Buffer::get`; на Windows также предупреждения unused dependencies. Полный workspace test не запускался.
+
+На Windows прошёл `cargo test --workspace --no-run --locked`: собраны 5 тестовых executable. Прошёл `cargo build --release --locked`; `target/release/shai.exe --help` исполнился с кодом 0.
+
+На WSL2 команда `cargo test --workspace --no-run --locked` сначала исчерпала место при линковке. После удаления только временного каталога `/tmp/shai-phase2-target` повторная команда прошла и собрала 5 executable:
+
+```bash
+CARGO_TARGET_DIR=/tmp/shai-phase2-target CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --workspace --no-run --locked
+```
+
+Сначала проверены независимые diffs четырёх fix refs относительно `main`, затем интегрированные тесты на `learn`. Linux focused команды и результаты:
+
+```text
+cargo test -p shai-core --example measurement_harness fixture_tests --locked  5 passed
+cargo test -p shai-core tools::fs::edit::tests --locked                    24 passed
+cargo test -p shai-core tools::fs::operation_log::tests --locked             6 passed
+cargo test -p shai-core tools::fs::write::tests --locked                     8 passed
+cargo test -p shai-core tools::fetch --locked                                6 passed
+Итого: 49 passed, 0 failed.
+```
+
+На Windows те же focused filters дали 43 passed; Unix fixture-фильтр собрал 0 тестов и не засчитан как подтверждение. Отдельно Windows regression filters дали 8/8: `windows_bash_tests` (4), `test_windows_paths_with_drive_space_and_unicode` (1), `test_basic_file_operations_workflow` (1), `test_bash_tool_execution` (1), `test_timeout_keeps_partial_stdout` (1). Git Bash нужно задавать явно:
+
+```powershell
+$env:SHAI_BASH_PATH = 'C:\Program Files\Git\bin\bash.exe'
+cargo test -p shai-core windows_bash_tests --locked
+cargo test -p shai-core test_bash_tool_execution --locked
+cargo test -p shai-core test_timeout_keeps_partial_stdout --locked
+cargo test -p shai-core test_windows_paths_with_drive_space_and_unicode --locked
+cargo test -p shai-core test_basic_file_operations_workflow --locked
+```
+
+Первые Windows запуски без повышенного доступа завершились ошибкой MSYS `NtCreateDirectoryObject ... 0xC0000022`; повторный запуск с тем же Git Bash под разрешённым elevated process прошёл. В тесте Git Bash отмена и timeout проверяют завершение потомков в Job Object, а suspended-start test проверяет отсутствие выполнения до назначения. Это фактические результаты для данного хоста, не гарантия для иной политики Job Objects или файловой системы.
+
+### Dependency graph и review заметки
+
+`cargo tree -p shai --target x86_64-pc-windows-msvc -i openssl-sys --locked` не нашёл `openssl-sys`; `cargo tree -p shai --target x86_64-pc-windows-msvc -i schannel --locked` подтвердил Schannel. В Linux WSL2 `cargo tree -e features --locked -i openssl-sys` подтвердил `openssl-sys` и feature `vendored` через `native-tls`.
+
+- **Fixture cleanup — GO по доступным regression tests.** Новый корень создаётся эксклюзивно, проверяется канонический cwd внутри него; тесты покрывают существующий output directory, внешний cwd, symlink и cleanup. При ошибке harness оставляет fixture. Это не sandbox для доверенных shell setup-команд; тесты ограничены Unix.
+- **Line endings — GO.** Проверены CRLF, LF, смешанные окончания, вставка, замена и отсутствие завершающего newline. Изменение относится к hash-anchored edits; обычная файловая запись остаётся текущей.
+- **Written-file verification — GO.** Успешная запись добавляет файл для проверки, неуспешная запись не добавляет, повторная запись повторно ставит его в очередь. Дедупликация использует исходную строку пути, не canonical file identity.
+- **Fetch response limit — GO.** Loopback тесты проверили `Content-Length`, chunked body, точный лимит, UTF-8, разбитый между чанками multibyte символ и объявленный Windows-1252 charset. Внешние URL и LLM providers не использовались. Отдельный timeout regression test для fetch в этом прогоне не запускался.
+
+Atomic replacement не реализовывался. Предварительное исследование: Rust `std::fs::rename` на Linux соответствует `rename(2)`; атомарная замена требует того же filesystem. Замещается directory entry: symlink назначения заменяется как ссылка, а hard links и уже открытые handles к старому inode продолжают видеть старый файл. Метаданные temp-файла (mode, owner, ACL/xattrs) не следует считать автоматически унаследованными от старого файла; для crash durability отдельно нужны sync temp-файла и родительского каталога. В Windows `std::fs::rename` использует `MoveFileExW` с fallback; замена существующего файла зависит от версии Windows и поддержки `FileRenameInfoEx` файловой системой, а открытые назначения могут блокировать операцию. Win32 `ReplaceFile` имеет отдельную семантику сохранения ACL и атрибутов. Перед реализацией нужны конкретные тесты на NTFS и Linux для permissions/ownership/ACL, symlink, hardlink, open handles и отказов записи; общей транзакционной абстракции не добавлять. См. [Rust `fs::rename`](https://doc.rust-lang.org/std/fs/fn.rename.html) и [Microsoft: Moving and Replacing Files](https://learn.microsoft.com/en-us/windows/win32/fileio/moving-and-replacing-files).
+
+Четыре новых production/test contributions не имеют `Signed-off-by` trailer в соответствующих исходных commits (`573f78d`, `287a578`, `3676184`, `5a95cfc`). Перед upstream submission требуется DCO подтверждение авторов; историю опубликованных веток не переписывали. Red/green прогоны этих четырёх веток против исходного unpatched `main` отдельно не запускались в этой валидации. macOS не проверялся.
+
+## Phase II: независимая финальная проверка
+
+Проверка начата 11 декабря 2026 г. Четыре ветки проверялись в отдельных worktrees `.phase2-worktrees/<branch>` с независимым `CARGO_TARGET_DIR` в WSL2, чтобы исключить повторное использование бинарников тестов из другого checkout. SHA remote refs: `fix/benchmark-fixture-cleanup` `299f62a75e837e366380dc4e6c9a49234b49b436`, `fix/edit-line-endings` `287a5786c85d23660706b754594e60445bae2662`, `fix/verify-written-files` `7066212aa21b1972b8ad7b1c551928f310cf3842`, `fix/fetch-response-limit` `5a95cfcc547f4cd424c7fb9fcf492ed6527170fa`; upstream `main` `ba31c76b072fd41d6eb519d8a2b73395c197f25b`. Все четыре tips — предки интеграционного `learn` `3c682777ff4ae362496a4020236eeaec418aa0c1`. Ранее сохранённые незакоммиченные rustfmt-only изменения и отчёт на `learn` не трогались.
+
+Команды каждого focused прогона выполнялись из соответствующего worktree:
+
+```bash
+cargo fmt --all -- --check
+cargo check --workspace --locked
+cargo clippy --workspace --all-targets --locked
+cargo test -p shai-core <contribution filter> --locked
+```
+
+Фактические общие проверки веток завершились так: `cargo check --workspace --locked` — exit 0 на всех четырёх ветках; `cargo clippy --workspace --all-targets --locked` — exit 0 на всех четырёх. Clippy в каждом случае сообщил одно существующее предупреждение `ratatui::Buffer::get` в `shai-cli/src/tui/auth/config_list.rs:583`. `cargo fmt --all -- --check` завершился exit 1 на всех четырёх ветках из-за форматирования изменённых contribution-файлов; тот же WSL2 formatter на чистом `origin/main` завершился exit 0. Повторный `cargo fmt` как мутация веток не выполнялся. На Windows точный `cargo fmt --all -- --check` после удаления тестовых изменений дал exit 1 для fixture, edit и verify; fetch проверялся на Windows до удаления временных кейсов и завершился exit 1, а его committed форматирующее отличие дополнительно подтверждено clean WSL2 check.
+
+Точные focused команды, выполненные из соответствующих worktrees (для каждой ветки задан отдельный `CARGO_TARGET_DIR`):
+
+```bash
+# fix/benchmark-fixture-cleanup
+CARGO_TARGET_DIR=/tmp/shai-benchmark-fixture-target cargo test -p shai-core --example measurement_harness fixture_tests --locked -- --nocapture
+# fix/edit-line-endings
+CARGO_TARGET_DIR=/tmp/shai-edit-line-endings-target cargo test -p shai-core tools::fs::edit::tests --locked
+# fix/verify-written-files
+CARGO_TARGET_DIR=/tmp/shai-verify-written-files-target cargo test -p shai-core tools::fs::write::tests --locked
+# fix/fetch-response-limit
+CARGO_TARGET_DIR=/tmp/shai-fetch-response-limit-target cargo test -p shai-core tools::fetch --locked -- --nocapture
+```
+
+`fix/fetch-response-limit`: focused suite с тремя временными дополнительными кейсами прошёл, 9 passed, 0 failed (exit 0); исходные branch tests составляют 6/6. Временная loopback red test в upstream `main` (`ba31c76...`) провалила assertion ограничения 1 MiB (exit 101), потому что старый `Response::text()` вернул тело длиной 1 MiB + 1; исправленная ветка отбрасывает тело сверх лимита. Loopback тесты охватили точный лимит, +1 байт в chunked body, таймаут чтения тела, объявленную windows-1252, split UTF-8, некорректный UTF-8 с replacement character и UTF-8 BOM. После удаления временных кейсов повторный clean focused build завершился `No space left on device` до запуска тестов (exit 101). MIME charset сохраняет прежний выбор кодировки; обычный HTTP status проверяется после чтения тела, но oversized body возвращает ошибку без status metadata. Лимит 1 MiB меняет поведение, отклоняя большие легитимные ответы; конфигурации лимита нет. Отдельный loopback test на status metadata не добавлялся.
+
+`fix/edit-line-endings`: clean upstream `main` провалил временный тест точных CRLF байтов (exit 101); исправленная ветка прошла unique focused filter: 26 passed, 0 failed (exit 0), включая 2 временных byte/EOF кейса; исходные branch tests составляют 24/24. Покрыты пустая замена, вставка в EOF, многострочная замена и отсутствие завершающего newline; существующие тесты включают LF, CRLF и смешанные разделители. После удаления временных кейсов clean focused build завершился `No space left on device` до запуска тестов (exit 101).
+
+`fix/verify-written-files`: focused suite с двумя временными кейсами прошёл, 10 passed, 0 failed (exit 0); исходные branch tests составляют 8/8. Подтверждены доставка успешной записи verifier consumer-у, повторный overwrite, отсутствие постановки после failed write, preview без записи/очереди и дедупликация одинаковых текстовых путей. Временный consumer test на clean upstream `main` провалился (0 passed, 1 failed, exit 101): запись не передавалась verifier-у. Verification-disabled путь по-прежнему коротко завершается на `!config.enabled` в неизменённом `run_verification`; отдельный тест этого пути в текущем аудите не исполнялся. После удаления временных кейсов clean focused build завершился `No space left on device` до запуска тестов (exit 101). Тестовые изменения не включены в ветки.
+
+`fix/benchmark-fixture-cleanup`: focused suite с двумя временными кейсами завершился exit 101: 6 passed, 1 failed; исходные branch tests составляют 5/5. Тест в `TempDir` подтвердил дефект: после rename корня fixture и подмены его другой ordinary directory `cleanup_fixture` вернул успех и удалил подмену; symlink подмена отклоняется. На clean upstream `main` assertion безопасного отказа для существующей папки провалился (0 passed, 1 failed, exit 101); прежний `--clean` сценарий принимает её и может удалить данные. Это подтверждённый дефект владения корнем, поэтому решение по ветке **NO-GO** до исправления. Clean focused rerun после удаления временного теста завершился `No space left on device` до запуска тестов (exit 101). Cleanup не является sandbox для setup shell-команд. `benchmark_runner` создаёт `benchmarks-<UTC timestamp seconds>/<task>`: повтор в ту же секунду может столкнуться с уже существующей task папкой и получить отказ вместо переиспользования.
+
+Все baseline reproduction-изменения были временными, выполнялись только в чистом `main` worktree и были восстановлены; они не коммитились. После завершённых focused runs все четыре clean focused retries завершились ошибкой компиляции `No space left on device` (exit 101), до начала исполнения тестов; test counts для них не применимы. Остальные focused results приведены выше и были собраны в отдельных target dirs. DCO `Signed-off-by` отсутствует у production commits `573f78d`, `287a578`, `3676184`, `5a95cfc`; sign-offs не подделывались. Решение для edit, verify и fetch: исправления функционально подтверждены **GO**, но upstream submission **NO-GO** до форматирования contributions и получения авторских DCO sign-offs. Fixture cleanup — **NO-GO** по подтверждённому риску удаления подменённого каталога. Worktrees чисты; refs `learn` и `main`, опубликованные PRs и remote contribution branches не изменялись. На `learn` сохранены исходные незакоммиченные rustfmt-only изменения, а валидационный отчёт обновлён.
+
+## Финализация remediation — 11 декабря 2026 г.
+
+Исправлена подтверждённая ошибка владения fixture на `fix/benchmark-fixture-cleanup`: Unix fixture теперь удерживает открытый handle каталога и перед принятием результата setup и перед cleanup сверяет тип каталога, device и inode. Исчезнувший путь, symlink и заменённый каталог отклоняются. На не-Unix автоматический cleanup консервативно возвращает ошибку; сравнение канонических путей не используется как доказательство identity.
+
+Красный reproduction выполнялся в отдельном временном worktree на предыдущем implementation commit `299f62a75e837e366380dc4e6c9a49234b49b436`. Команда `cargo test -p shai-core --example measurement_harness temporary_replacement_directory_regression --locked` завершилась `0 passed, 1 failed`, exit 101: старый cleanup принял заменённый ordinary directory и удалил его содержимое. После исправления `cargo test -p shai-core --example measurement_harness fixture_tests --locked` прошёл: **6 passed, 0 failed**, exit 0. Покрыты обычный cleanup, существующая output directory, вложенный working directory, выход через каталог и symlink, symlink replacement и replacement directory. Все пользовательские данные для сценариев находились в `TempDir`.
+
+На четырёх независимых fix worktrees `cargo fmt --all` выполнен; `cargo fmt --all -- --check` завершился exit 0 для каждого. WSL2 использовал отдельный target `/home/cybou/.cache/shai-phase2-target` и параметры `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`. `df -h /tmp /` показывал 7.7 GiB свободно на `/tmp` и 794 GiB на WSL filesystem. Первичная сборка в target под `/mnt/c` была остановлена до старта тестов из-за медленной компиляции vendored OpenSSL на Windows-mounted filesystem; сборка была повторена в dedicated WSL filesystem target. User directories и прежние build targets не удалялись.
+
+Финальные focused проверки WSL2, команды выполнялись в независимом worktree соответствующей ветки:
+
+```bash
+CARGO_TARGET_DIR=/home/cybou/.cache/shai-phase2-target \
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+cargo test -p shai-core --example measurement_harness fixture_tests --locked
+# benchmark-fixture-cleanup: 6 passed, exit 0
+
+CARGO_TARGET_DIR=/home/cybou/.cache/shai-phase2-target \
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+cargo test -p shai-core tools::fs::edit::tests --locked
+# edit-line-endings: 25 passed, exit 0
+
+CARGO_TARGET_DIR=/home/cybou/.cache/shai-phase2-target \
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+cargo test -p shai-core tools::fs::write::tests --locked
+# verify-written-files: 10 passed, exit 0
+
+CARGO_TARGET_DIR=/home/cybou/.cache/shai-phase2-target \
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+cargo test -p shai-core tools::fetch --locked
+# fetch-response-limit: 10 passed, exit 0
+
+CARGO_TARGET_DIR=/home/cybou/.cache/shai-phase2-target \
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+cargo clippy -p shai-core --all-targets --locked
+# each of the four branches: exit 0
+```
+
+Fetch tests exercise the exact 1 MiB chunked-body boundary and 1 MiB + 1 rejection, a timeout while streaming, invalid UTF-8 replacement, UTF-8 BOM, declared Windows-1252 decoding, split UTF-8, and a loopback HTTP 404 with status/method/content-length/response-header metadata. The fixed 1 MiB limit is an observable compatibility restriction: a legitimate larger response is rejected; the limit is not configurable. An over-limit response still fails before normal status metadata is returned. Existing status and charset behavior for in-limit bodies remains tested.
+
+Earlier audit red/green evidence is retained for the other three production fixes: the exact-byte line-ending reproduction failed on clean upstream `main` (0 passed, 1 failed, exit 101) and passed on the corrected branch; the written-file verifier consumer reproduction failed on clean upstream `main` (0 passed, 1 failed, exit 101) and now passes on the corrected branch; the >1 MiB Fetch reproduction failed on clean upstream `main` (0 passed, 1 failed, exit 101) and now passes with the bounded reader. These previous baseline runs were not repeated because only regression tests were finalized in this remediation.
+
+The Unix handle check and recursive path removal are not atomic as a pair; a concurrent filesystem mutation between the check and removal can still race. The implementation does not claim sandbox guarantees. On Windows and other non-Unix systems fixture cleanup deliberately refuses automatic deletion. The benchmark harness still invokes `sh` for setup/verification; this remediation does not make that harness native to Windows.
+
+Updated branch commits:
+
+| Branch | Final local SHA | Focused tests | Decision |
+|---|---|---:|---|
+| `fix/benchmark-fixture-cleanup` | `bff85fbf3399dd05e04916e6289a0f06a6523e89` | 6 passed; replacement red on prior SHA | **GO**, with non-Unix cleanup disabled and Unix TOCTOU limit documented |
+| `fix/edit-line-endings` | `5987cba873eaafcae2e6ac2f984fd652ea82d773` | 25 passed | **GO** |
+| `fix/verify-written-files` | `340aaec269557a9cf4b7a061c376edd57abaf713` | 10 passed | **GO** |
+| `fix/fetch-response-limit` | `2569a0ab0fa05890d1a194c96b073e306241dd6f` | 10 passed | **GO**, with fixed 1 MiB limit documented |
+
+Каждый новый remediation commit оставлен без `Signed-off-by`; DCO trailers не добавлялись без подтверждения автора. Их следует получить перед upstream submission. Windows Clippy на независимых branches, основанных непосредственно на `main`, не является валидным cross-platform check: эта база не содержит интегрированного Windows manifest fix и MSVC показывает отсутствующие зависимости, находящиеся под `cfg(unix)` в upstream manifest. Валидация integrated `learn` на MSVC будет записана после переноса remediation commits. `main`, опубликованные PR #165–#173 и посторонние contribution refs не изменялись; PR не создавался.

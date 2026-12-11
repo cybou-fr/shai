@@ -94,11 +94,7 @@ async fn read_response_text(
     }
 
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| error.to_string())?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
         if chunk.len() > max_bytes - body.len() {
             return Err(too_large());
         }
