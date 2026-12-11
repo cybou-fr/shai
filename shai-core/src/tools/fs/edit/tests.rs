@@ -618,9 +618,15 @@ fn hash_replacement_preserves_line_endings() {
     let hash = crate::tools::fs::hash::compute_line_hash("target");
 
     for (input, expected) in [
-        ("before\r\ntarget\r\nafter\r\n", "before\r\nnew\r\nline\r\nafter\r\n"),
+        (
+            "before\r\ntarget\r\nafter\r\n",
+            "before\r\nnew\r\nline\r\nafter\r\n",
+        ),
         ("before\ntarget\nafter\n", "before\nnew\nline\nafter\n"),
-        ("before\r\ntarget\nafter\r\n", "before\r\nnew\nline\nafter\r\n"),
+        (
+            "before\r\ntarget\nafter\r\n",
+            "before\r\nnew\nline\nafter\r\n",
+        ),
         ("before\r\ntarget", "before\r\nnew\r\nline"),
         ("target", "new\nline"),
     ] {
@@ -668,4 +674,28 @@ fn hash_replacement_all_preserves_mixed_delimiters() {
 
     assert_eq!(output, "changed\r\nchanged\nchanged");
     assert_eq!(count, 3);
+}
+
+#[test]
+fn hash_edits_preserve_exact_bytes_for_empty_and_eof_cases() {
+    let tool = EditTool::new(Arc::new(FsOperationLog::new()));
+    let hash = crate::tools::fs::hash::compute_line_hash("target");
+
+    let (output, count) = tool
+        .perform_edit_on_content("before\r\ntarget", "", "", false, Some(&hash), None)
+        .unwrap();
+    assert_eq!(output.as_bytes(), b"before\r\n");
+    assert_eq!(count, 1);
+
+    let (output, count) = tool
+        .perform_edit_on_content("before\ntarget", "", "new\nline", false, Some(&hash), None)
+        .unwrap();
+    assert_eq!(output.as_bytes(), b"before\nnew\nline");
+    assert_eq!(count, 1);
+
+    let (output, count) = tool
+        .perform_edit_on_content("target", "", "new\nline", false, None, Some(&hash))
+        .unwrap();
+    assert_eq!(output.as_bytes(), b"target\nnew\nline");
+    assert_eq!(count, 1);
 }
