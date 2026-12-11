@@ -1,4 +1,6 @@
 use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -174,9 +176,7 @@ fn parse_args() -> (String, bool, Option<String>) {
         eprintln!();
         eprintln!("Options:");
         eprintln!("  --clean             Remove fixture directory after run (default: keep)");
-        eprintln!(
-            "  --output-dir <dir>  Create a new fixture at <dir> (must not exist)"
-        );
+        eprintln!("  --output-dir <dir>  Create a new fixture at <dir> (must not exist)");
         eprintln!();
         eprintln!("Script format:");
         eprintln!("  {{");
@@ -218,22 +218,51 @@ fn parse_args() -> (String, bool, Option<String>) {
 struct Fixture {
     root: PathBuf,
     working_dir: PathBuf,
+    #[cfg(unix)]
+    root_handle: File,
+}
+
+#[cfg(unix)]
+fn fixture_matches_handle(root: &std::path::Path, handle: &File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let path_metadata = fs::symlink_metadata(root)?;
+    let handle_metadata = handle.metadata()?;
+    Ok(path_metadata.file_type().is_dir()
+        && handle_metadata.is_dir()
+        && path_metadata.dev() == handle_metadata.dev()
+        && path_metadata.ino() == handle_metadata.ino())
+}
+
+#[cfg(unix)]
+fn ensure_fixture_identity(root: &std::path::Path, handle: &File) -> std::io::Result<()> {
+    if fixture_matches_handle(root, handle)? {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("Fixture directory identity changed"))
+    }
 }
 
 fn setup_fixture_with_cwd(
     setup_cmd: &str,
     output_dir: Option<&str>,
 ) -> Result<Fixture, Box<dyn std::error::Error>> {
-    let root = output_dir.map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(format!("shai-harness-{}", uuid::Uuid::new_v4()))
-    });
+    let root = output_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("shai-harness-{}", uuid::Uuid::new_v4())));
 
     if let Some(parent) = root.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     // Never claim ownership of a directory that already exists.
     fs::create_dir(&root)?;
+    #[cfg(unix)]
+    let root_handle = File::open(&root)?;
+    #[cfg(unix)]
+    ensure_fixture_identity(&root, &root_handle)?;
     let root = root.canonicalize()?;
+    #[cfg(unix)]
+    ensure_fixture_identity(&root, &root_handle)?;
     eprintln!("░ Fixture: {}", root.display());
 
     // Keep setup output separate from the final working directory.
@@ -269,19 +298,32 @@ fn setup_fixture_with_cwd(
         return Err("Setup working directory is outside the fixture".into());
     }
 
+    #[cfg(unix)]
+    ensure_fixture_identity(&root, &root_handle)?;
+
     eprintln!("░ Working dir: {}", working_dir.display());
-    Ok(Fixture { root, working_dir })
+    Ok(Fixture {
+        root,
+        working_dir,
+        #[cfg(unix)]
+        root_handle,
+    })
 }
 
+#[cfg(unix)]
 fn cleanup_fixture(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
-    // Refuse to follow a replacement symlink or a changed canonical path.
-    if !fs::symlink_metadata(&fixture.root)?.is_dir()
-        || fixture.root.canonicalize()? != fixture.root
-    {
+    // The retained handle anchors the fixture's device/inode identity. The
+    // path check and removal are not atomic against concurrent filesystem edits.
+    if !fixture_matches_handle(&fixture.root, &fixture.root_handle)? {
         return Err("Fixture directory changed before cleanup".into());
     }
     fs::remove_dir_all(&fixture.root)?;
     Ok(())
+}
+
+#[cfg(not(unix))]
+fn cleanup_fixture(_fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
+    Err("Automatic fixture cleanup is unsupported on this platform".into())
 }
 
 fn run_verification(
@@ -794,9 +836,7 @@ mod fixture_tests {
     fn setup_cannot_select_symlink_outside_fixture() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("fixture");
-        assert!(
-            setup_fixture_with_cwd("ln -s .. outside && cd outside", root.to_str()).is_err()
-        );
+        assert!(setup_fixture_with_cwd("ln -s .. outside && cd outside", root.to_str()).is_err());
     }
 
     #[test]
@@ -811,6 +851,27 @@ mod fixture_tests {
         symlink(&outside, &root).unwrap();
 
         assert!(cleanup_fixture(&fixture).is_err());
-        assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "original");
+        assert_eq!(
+            fs::read_to_string(outside.join("keep")).unwrap(),
+            "original"
+        );
+    }
+
+    #[test]
+    fn cleanup_rejects_replaced_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("fixture");
+        let fixture = setup_fixture_with_cwd("true", root.to_str()).unwrap();
+        let displaced = temp.path().join("displaced-fixture");
+        let replacement = temp.path().join("replacement");
+        fs::create_dir(&replacement).unwrap();
+        fs::write(replacement.join("keep"), "original").unwrap();
+
+        fs::rename(&root, &displaced).unwrap();
+        fs::rename(&replacement, &root).unwrap();
+
+        assert!(cleanup_fixture(&fixture).is_err());
+        assert_eq!(fs::read_to_string(root.join("keep")).unwrap(), "original");
+        assert!(displaced.is_dir());
     }
 }
