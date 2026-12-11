@@ -146,53 +146,58 @@ impl EditTool {
         line_hash: Option<&str>,
         insert_after_hash: Option<&str>,
     ) -> Result<(String, usize), String> {
-        // Handle insert after hash
-        if let Some(hash) = insert_after_hash {
-            let lines: Vec<&str> = content.lines().collect();
-            let mut new_lines: Vec<String> = Vec::new();
-            let mut insertions = 0;
+        // Hash-anchored edits preserve the original line delimiters.
+        if let Some(hash) = insert_after_hash.or(line_hash) {
+            let mut result = String::with_capacity(content.len());
+            let mut changes = 0;
+            let mut previous_ending = "\n";
 
-            for line in &lines {
-                new_lines.push(line.to_string());
-                if compute_line_hash(line) == hash && (replace_all || insertions == 0) {
-                    new_lines.push(new_string.to_string());
-                    insertions += 1;
-                }
-            }
-
-            if insertions == 0 {
-                return Err(format!(
-                    "Line hash '{}' not found in file (file may have changed)",
-                    hash
-                ));
-            }
-
-            return Ok((new_lines.join("\n"), insertions));
-        }
-
-        // Handle line hash replacement
-        if let Some(hash) = line_hash {
-            let lines: Vec<&str> = content.lines().collect();
-            let mut replacements = 0;
-            let mut new_lines: Vec<String> = Vec::new();
-
-            for line in &lines {
-                if compute_line_hash(line) == hash && (replace_all || replacements == 0) {
-                    new_lines.push(new_string.to_string());
-                    replacements += 1;
+            for raw_line in content.split_inclusive('\n') {
+                let (line, ending) = if let Some(line) = raw_line.strip_suffix("\r\n") {
+                    (line, "\r\n")
+                } else if let Some(line) = raw_line.strip_suffix('\n') {
+                    (line, "\n")
                 } else {
-                    new_lines.push(line.to_string());
+                    (raw_line, "")
+                };
+
+                if compute_line_hash(line) == hash && (replace_all || changes == 0) {
+                    let separator = if ending.is_empty() {
+                        previous_ending
+                    } else {
+                        ending
+                    };
+
+                    if insert_after_hash.is_some() {
+                        result.push_str(line);
+                        result.push_str(separator);
+                    }
+
+                    let normalized = new_string.replace("\r\n", "\n");
+                    if separator == "\r\n" {
+                        result.push_str(&normalized.replace('\n', separator));
+                    } else {
+                        result.push_str(&normalized);
+                    }
+                    result.push_str(ending);
+                    changes += 1;
+                } else {
+                    result.push_str(raw_line);
+                }
+
+                if !ending.is_empty() {
+                    previous_ending = ending;
                 }
             }
 
-            if replacements == 0 {
+            if changes == 0 {
                 return Err(format!(
                     "Line hash '{}' not found in file (file may have changed)",
                     hash
                 ));
             }
 
-            return Ok((new_lines.join("\n"), replacements));
+            return Ok((result, changes));
         }
 
         // Check if the old_string exists in the content
