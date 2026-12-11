@@ -7,6 +7,8 @@ edition = "2021"
 # New LLM module dependencies
 async-trait = "0.1"
 reqwest = { version = "0.12", features = ["json", "stream"] }
+encoding_rs = "0.8"
+mime = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.0", features = ["v4"] }
