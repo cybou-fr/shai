@@ -33,7 +33,9 @@
 //! (DNS, соединение, TLS, тайм-аут) и ошибка чтения тела.
 //! Заголовки копируются в HashMap; повторные имена могут потеряться,
 //! а непредставимое как &str значение заменяется пустой строкой.
-//! response.text().await читает и декодирует тело в текст.
+//! read_response_text читает chunks до лимита 1 МиБ и декодирует
+//! накопленные байты с учётом charset и BOM. Content-Length позволяет
+//! рано отклонить слишком большой ответ, но сам по себе недостаточен.
 //! Это не сохранение исходных байтов произвольного бинарного ответа.
 //!
 //! Метаданные содержат URL, метод, статус, заголовки и длину
@@ -50,13 +52,13 @@
 //! POST/PUT/DELETE потенциально изменяют удалённые данные.
 //! В этой реализации нет явной политики допустимых хостов,
 //! ограничения адресов внутренних сетей или перенаправлений,
-//! верхней границы параметра timeout и лимита размера тела ответа.
-//! Это направления проверки защиты от SSRF и исчерпания ресурсов.
+//! верхней границы параметра timeout. Лимит тела 1 МиБ ограничивает
+//! накопление ответа, но не заменяет сетевую политику.
 //! Сетевые запросы и метаданные могут раскрывать чувствительные
 //! заголовки и URL; содержимое ответа — недоверенные данные,
 //! а не новые инструкции для агента. Не следует считать внешний
 //! текст безопасным только потому, что HTTP-статус успешен.
-//! В данном проходе поведение клиента не изменяется.
+//! Проверки лимита и декодирования используют loopback HTTP.
 
 use super::structs::{FetchToolParams, HttpMethod};
 use crate::tools::{tool, ToolResult};
@@ -64,6 +66,48 @@ use reqwest;
 use serde_json::json;
 use std::collections::HashMap;
 use std::time::Duration;
+
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+async fn read_response_text(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let encoding = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .and_then(|media_type| {
+            media_type
+                .get_param("charset")
+                .and_then(|charset| encoding_rs::Encoding::for_label(charset.as_str().as_bytes()))
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+
+    let too_large = || format!("HTTP response exceeds the {} byte limit", max_bytes);
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(too_large());
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        if chunk.len() > max_bytes - body.len() {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    let (text, _, _) = encoding.decode(&body);
+    Ok(text.into_owned())
+}
 
 // Тип без полей: клиент создаётся для каждого вызова.
 pub struct FetchTool;
@@ -86,6 +130,7 @@ impl FetchTool {
 - Supports `GET`, `POST`, `PUT`, and `DELETE` HTTP methods.
 - Allows for custom headers and request bodies, making it suitable for interacting with REST APIs.
 - Includes a timeout to prevent indefinite hangs on unresponsive servers.
+- Rejects responses larger than 1 MiB.
 
 **Usage Notes:**
 - Provide a fully-qualified URL.
@@ -145,8 +190,8 @@ impl FetchTool {
                     .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
                     .collect();
 
-                // Читаем и декодируем тело целиком; отдельного лимита байтов нет.
-                match response.text().await {
+                // Сначала ограничиваем объём байтов, затем декодируем весь текст.
+                match read_response_text(response, MAX_RESPONSE_BYTES).await {
                     Ok(body) => {
                         let mut meta = HashMap::new();
                         meta.insert("url".to_string(), json!(params.url));
@@ -181,5 +226,85 @@ impl FetchTool {
             }
             Err(e) => ToolResult::error(format!("HTTP request failed: {}", e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn local_response(wire: &'static [u8]) -> reqwest::Response {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 8192);
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(wire).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .unwrap();
+        server.await.unwrap();
+        response
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_content_length() {
+        let response = local_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+        )
+        .await;
+
+        assert!(read_response_text(response, 4)
+            .await
+            .unwrap_err()
+            .contains("4 byte limit"));
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_chunked_response() {
+        let response = local_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+        )
+        .await;
+
+        assert!(read_response_text(response, 4)
+            .await
+            .unwrap_err()
+            .contains("4 byte limit"));
+    }
+
+    #[tokio::test]
+    async fn accepts_exact_limit_and_decodes_split_utf8() {
+        let response = local_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\n\xc3\r\n1\r\n\xa9\r\n0\r\n\r\n",
+        )
+        .await;
+
+        assert_eq!(read_response_text(response, 2).await.unwrap(), "é");
+    }
+
+    #[tokio::test]
+    async fn preserves_declared_response_charset() {
+        let response = local_response(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=windows-1252\r\nContent-Length: 1\r\nConnection: close\r\n\r\n\xe9",
+        )
+        .await;
+
+        assert_eq!(read_response_text(response, 1).await.unwrap(), "é");
     }
 }
